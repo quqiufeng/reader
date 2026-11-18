@@ -36,7 +36,7 @@ end
 print("== read 3 pages ==")
 for _, pageInfo in ipairs(a:read(3)) do
     print(string.format("--- p%d/%d %.1f%% ---",
-        pageInfo.page, pageInfo.pages, pageInfo.percent))
+        pageInfo.page, pageInfo.pages, pageInfo.percent or 0))
     for _, part in ipairs(pageInfo.content) do
         local text = (part.text or ""):gsub("%s+", " ")
         print(string.format("p%d: %s", part.page, text:sub(1, 180)))

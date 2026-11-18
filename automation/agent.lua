@@ -202,8 +202,13 @@ function Agent:read(count, opts)
             local tx2 = self:text(s.page + 1)
             pages[#pages + 1] = { page = s.page + 1, text = tx2 and tx2.text or "" }
         end
+        -- 后端已移除 state.percent，这里按 page/pages 兜底计算。
+        local percent = s.percent
+        if not percent and s.pages and s.pages > 0 then
+            percent = math.floor(s.page * 1000 / s.pages) / 10
+        end
         out[#out + 1] = {
-            page = s.page, pages = s.pages, percent = s.percent,
+            page = s.page, pages = s.pages, percent = percent,
             book = s.book, spread = s.spread, content = pages,
         }
         if i < count then self:next() end

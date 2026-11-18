@@ -20,7 +20,10 @@ function M:state()
     local ctx = self.ctx
     local v, lib, bm, R = ctx.v, ctx.lib, ctx.bm, ctx.reader
     if lib.open then
-        return { library = true, count = #lib.items, library_dir = lib.dir }
+        return {
+            library = true, count = #lib.items, library_dir = lib.dir,
+            panel = ctx.get_panel and ctx.get_panel() or "library",
+        }
     end
     local page, total = ctx.get_page(), ctx.get_total()
     local s = ctx.settings
@@ -32,6 +35,7 @@ function M:state()
         chapters = R.chapter_mode and R.chapters and #R.chapters or nil,
         chapter_pages = R.chapter_mode and total or nil,
         bookmarks = #bm:data(),
+        panel = ctx.get_panel and ctx.get_panel() or nil,
         format = ctx.get_is_txt() and "txt" or "doc",
         theme = s.theme,
         font_size = s.font_size,

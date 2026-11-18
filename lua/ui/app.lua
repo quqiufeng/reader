@@ -535,14 +535,19 @@ v.close_panels = function()
     end
 end
 
-local function render_frame()
-    local kind = renderer.kind({
+-- 当前最上层界面：给自动化 state 用的 panel 字段（顺序与渲染一致）
+local function current_panel()
+    return renderer.kind({
         browser = browser.open,
         toc = toc.open,
         bookmarks = bm.open,
         settings = st.open,
         library = lib.open,
     })
+end
+
+local function render_frame()
+    local kind = current_panel()
     renderer.draw(kind, {
         browser = function() browser:draw() end,
         toc = function() toc:draw() end,
@@ -654,6 +659,7 @@ remote = require("ui.remote").new({
         return ok
     end,
     quit = function() running = false end,
+    get_panel = function() return current_panel() end,
 })
 
 local server = nil
