@@ -49,6 +49,31 @@ function M:state()
     }
 end
 
+-- 返回键：一层层往回退，退无可退就退出程序。
+-- 遥控器上只有 BACK/ESC 一个「后退」键，阅读器没有别的退出键，
+-- 这里兜底，否则用户进了书库/内容页就没法回到桌面。
+-- 返回 true = 已经退出。
+function M:back()
+    local ctx = self.ctx
+    local v = ctx.v
+    if v.preview then
+        ctx.close_preview()
+    elseif (ctx.browser and ctx.browser.open) or ctx.toc.open or ctx.bm.open
+        or ctx.st.open then
+        v.close_panels()
+    elseif ctx.lib.open then
+        ctx.quit()
+        return true
+    elseif v.fs then
+        v.toggle_fs()
+    elseif v.max then
+        v.toggle_max()
+    else
+        ctx.lib:show()
+    end
+    return false
+end
+
 function M:click(id)
     local ctx = self.ctx
     local v, lib, toc, bm, st = ctx.v, ctx.lib, ctx.toc, ctx.bm, ctx.st
@@ -82,6 +107,9 @@ function M:click(id)
     elseif id == "app.eye" then
         ctx.toggle_eye()
         return { ok = true, theme = ctx.settings.theme, state = self:state() }
+    elseif id == "app.back" then
+        local quit = self:back()
+        return { ok = true, quit = quit, state = quit and nil or self:state() }
     elseif id == "app.quit" then
         ctx.quit()
         return { ok = true }
@@ -345,6 +373,9 @@ function M:call(fn, args)
         local path = args.path or v.snapshot_path()
         local ok = ctx.capture(path)
         return { ok = ok, path = path }
+    elseif fn == "app.back" then
+        local quit = self:back()
+        return { ok = true, quit = quit, state = quit and nil or self:state() }
     elseif fn == "app.quit" then
         ctx.quit()
         return { ok = true }
@@ -356,7 +387,7 @@ function M:actions()
     return {
         "reader.next", "reader.prev", "app.library", "app.toc",
         "app.bookmarks", "app.settings", "app.fullscreen",
-        "app.maximize", "app.dual", "app.eye", "app.quit",
+        "app.maximize", "app.dual", "app.eye", "app.back", "app.quit",
     }
 end
 
