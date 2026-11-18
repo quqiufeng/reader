@@ -77,12 +77,18 @@ set_target_properties(reader_ctl PROPERTIES
 
 # Vendored LuaJIT: build the bundled static library, no system luajit.
 set(LUAJIT_DIR "${CMAKE_SOURCE_DIR}/third_party/luajit")
-set(LUAJIT_LIB "${LUAJIT_DIR}/src/libluajit.a")
-add_custom_command(
-    OUTPUT ${LUAJIT_LIB}
-    COMMAND ${CMAKE_MAKE_PROGRAM} -C ${LUAJIT_DIR} BUILDMODE=static
-    COMMENT "Building bundled LuaJIT (static)"
-    VERBATIM)
+# LuaJIT 的 Makefile 不支持独立输出目录，src/*.o 是宿主/交叉共用的。
+# 交叉编译时用 -DLUAJIT_LIB=<交叉产物>/src/libluajit.a 指向另建的源码树，
+# 否则交叉构建会把宿主的 .o 覆盖掉（反过来也一样）。
+set(LUAJIT_LIB "${LUAJIT_DIR}/src/libluajit.a" CACHE FILEPATH
+    "libluajit.a 路径；默认从内置源码树构建")
+if(LUAJIT_LIB STREQUAL "${LUAJIT_DIR}/src/libluajit.a")
+    add_custom_command(
+        OUTPUT ${LUAJIT_LIB}
+        COMMAND ${CMAKE_MAKE_PROGRAM} -C ${LUAJIT_DIR} BUILDMODE=static
+        COMMENT "Building bundled LuaJIT (static)"
+        VERBATIM)
+endif()
 add_custom_target(luajit_static DEPENDS ${LUAJIT_LIB})
 
 add_executable(native-reader src/main.c)
