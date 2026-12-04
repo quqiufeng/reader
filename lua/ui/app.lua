@@ -46,6 +46,25 @@ local v = {
 -- 4 屏纹理：当前屏 + 预热的下一屏（双栏各 2 页），留余量翻回上一屏
 v.pcache = require("ui.page_cache").new(sdl, 8)
 
+-- kmsdrm 下窗口尺寸决定 SDL 挑哪个显示模式：小窗会被匹到 1080p 等非桌面模式。
+-- 建窗前 sdl.get_current_display_mode() 返回的还是 kmsdrm 初始化默认值（1080p），
+-- 用它建窗会先拿 1080p 的 fb 去配 2560x1440，内核 check 失败回 -ENOSPC
+-- （fb 尺寸与请求模式不符）。这里取 connector 首选模式（索引 0），
+-- 保证首次 SetCrtc 的 fb 与模式一致。
+local video_driver = sdl.get_current_video_driver and sdl.get_current_video_driver() or nil
+-- SDL 返回的是大写的 "KMSDRM"；原来跟小写比永远不相等，整段 kmsdrm 逻辑变死代码，
+-- 窗口退回 900x1200 让 SDL 自己匹模式（常匹到 1080p/1536），画面就被上采样发虚。
+local kmsdrm = type(video_driver) == "string" and video_driver:lower() == "kmsdrm"
+if kmsdrm then
+    -- 注意：不能写 `local dw, dh = f and f()`，`and` 只返回第一个值，dh 恒为 nil
+    local dw, dh
+    if sdl.get_preferred_display_mode then dw, dh = sdl.get_preferred_display_mode() end
+    if not (dw and dh and dw > 0 and dh > 0) then
+        dw, dh = sdl.get_current_display_mode()
+    end
+    if dw and dh and dw > 0 and dh > 0 then W, H = dw, dh end
+end
+
 local win = assert(sdl.create_window("reader", W, H), "SDL_CreateWindow failed")
 v.win_x, v.win_y = sdl.get_window_position(win)
 local icon = sdl.load_bmp("assets/icons/native-reader.bmp")
@@ -110,16 +129,22 @@ v.content = require("ui.content")
 local window_file = data_dir .. "/window.lua"
 local wgeo = store.load(window_file)
 if wgeo and wgeo.w and wgeo.h and wgeo.w >= 480 and wgeo.h >= 480 then
-    W, H = math.floor(wgeo.w), math.floor(wgeo.h)
-    v.win_w, v.win_h = W, H
-    sdl.set_window_size(win, W, H)
-    if wgeo.x and wgeo.y and not (wgeo.x == 0 and wgeo.y == 0) then
-        sdl.set_window_position(win, math.floor(wgeo.x), math.floor(wgeo.y))
-        v.win_x, v.win_y = math.floor(wgeo.x), math.floor(wgeo.y)
+    if not kmsdrm then
+        W, H = math.floor(wgeo.w), math.floor(wgeo.h)
+        v.win_w, v.win_h = W, H
+        sdl.set_window_size(win, W, H)
+        if wgeo.x and wgeo.y and not (wgeo.x == 0 and wgeo.y == 0) then
+            sdl.set_window_position(win, math.floor(wgeo.x), math.floor(wgeo.y))
+            v.win_x, v.win_y = math.floor(wgeo.x), math.floor(wgeo.y)
+        end
     end
     if wgeo.full and wgeo.full ~= 0 then
         v.fs = true
-        sdl.set_window_fullscreen(win, true)
+        -- kmsdrm 下再叫一次 SDL_SetWindowFullscreen(FULLSCREEN_DESKTOP) 会把显示
+        -- 模式打回 display->desktop_mode —— 那是 SDL 初始化时从上一个进程留下的
+        -- crtc 模式读来的（常年 1080p），整屏就降到 1080p 再被显示器上采样，发虚。
+        -- 窗口建立时已按 connector 首选模式占满屏幕，这里只需置逻辑全屏状态。
+        if not kmsdrm then sdl.set_window_fullscreen(win, true) end
     elseif wgeo.max and wgeo.max ~= 0 then
         v.max = true
         v.dual = true

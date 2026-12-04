@@ -83,6 +83,16 @@ void SDL_Delay(uint32_t ms);
 void SDL_DestroyTexture(SDL_Texture *t);
 void SDL_DestroyRenderer(SDL_Renderer *r);
 void SDL_DestroyWindow(SDL_Window *w);
+const char *SDL_GetCurrentVideoDriver(void);
+typedef struct SDL_DisplayMode {
+    uint32_t format;
+    int w, h, refresh_rate;
+    void *driverdata;
+} SDL_DisplayMode;
+int SDL_GetCurrentDisplayMode(int displayIndex, SDL_DisplayMode *mode);
+int SDL_GetDesktopDisplayMode(int displayIndex, SDL_DisplayMode *mode);
+int SDL_GetNumDisplayModes(int displayIndex);
+int SDL_GetDisplayMode(int displayIndex, int modeIndex, SDL_DisplayMode *mode);
 ]]
 
 local lib = ffi.load("SDL2")
@@ -270,6 +280,37 @@ function M.get_window_size(win)
     local h = ffi.new("int[1]")
     lib.SDL_GetWindowSize(win, w, h)
     return tonumber(w[0]), tonumber(h[0])
+end
+
+function M.get_current_video_driver()
+    local p = lib.SDL_GetCurrentVideoDriver()
+    if p == nil then return nil end
+    return ffi.string(p)
+end
+
+local function mode_of(fn)
+    local m = ffi.new("SDL_DisplayMode")
+    if fn(0, m) ~= 0 then return nil, nil end
+    return tonumber(m.w), tonumber(m.h)
+end
+
+function M.get_current_display_mode()
+    return mode_of(lib.SDL_GetCurrentDisplayMode)
+end
+
+function M.get_desktop_display_mode()
+    return mode_of(lib.SDL_GetDesktopDisplayMode)
+end
+
+-- kmsdrm 下建窗前 get_current_display_mode 还是初始化默认值（常见 1080p），
+-- 用它建窗会让 SDL 拿 1080p 的 fb 去配首选模式，内核回 -ENOSPC。
+-- 这里直接取 connector 的首选模式（索引 0 = 最大分辨率）。
+function M.get_preferred_display_mode()
+    local n = tonumber(lib.SDL_GetNumDisplayModes(0)) or 0
+    if n <= 0 then return nil, nil end
+    local m = ffi.new("SDL_DisplayMode")
+    if lib.SDL_GetDisplayMode(0, 0, m) ~= 0 then return nil, nil end
+    return tonumber(m.w), tonumber(m.h)
 end
 
 function M.get_window_flags(win)
