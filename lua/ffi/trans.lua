@@ -50,7 +50,12 @@ local M = { lib = lib, load_error = load_err }
 local cjson = require("cjson")
 
 ------------------------------------------------------------------ backend --
-local cfg = { backend = "local", key = "", model = "" }
+-- backend 三档 + 关闭：
+--   "auto"  本机优先：本机模型可用就用它，没有/译不出再走在线 API（默认）
+--   "local" 只走本机
+--   "api"   只走在线
+--   "off"   不做翻译
+local cfg = { backend = "auto", key = "", model = "" }
 local api_mod, api_err
 
 local function api()
@@ -61,31 +66,66 @@ local function api()
     return api_mod or nil
 end
 
--- setup{backend="local"|"api"|"off", key=, model=}；地址固定在 ffi/api.ENDPOINT
+local MODES = { ["auto"] = true, ["local"] = true, ["api"] = true, ["off"] = true }
+
+-- 本机 ping 每次都要 fopen 一下模型文件，而 bil.api_mode() 每帧都问，
+-- 所以解析结果缓存 2 秒；setup() 时清掉。声明必须在 setup 之前，
+-- 否则 setup 里那句清空会写成全局，切后端时一直读旧值。
+local resolved, resolved_at = nil, -1
+
+-- setup{backend="auto"|"local"|"api"|"off", key=, model=}；地址固定在 ffi/api.ENDPOINT
 function M.setup(o)
     o = o or {}
-    cfg.backend = o.backend or cfg.backend
+    if o.backend then
+        cfg.backend = MODES[o.backend] and o.backend or "auto"
+        resolved = nil
+    end
     cfg.key, cfg.model = o.key or cfg.key, o.model or cfg.model
     local a = api()
     if a then
-        -- 地址写死在 ffi/api.ENDPOINT，这里只传 key / model
-        if cfg.backend == "api" then a.configure(cfg.key, cfg.model)
-        else a.configure("", "") end
+        -- 地址写死在 ffi/api.ENDPOINT，这里只传 key / model。
+        -- 「本机优先」也要把 API 配好：本机没起来或某段译不出时才有得退。
+        if cfg.backend == "off" or cfg.key == "" then a.configure("", "")
+        else a.configure(cfg.key, cfg.model) end
     end
     return M.backend()
 end
 
+local function local_up()
+    if not lib then return false end
+    local ok, r = pcall(lib.rd_trans_ping)
+    return (ok and r == 1) or false
+end
+
 function M.backend()
     if cfg.backend == "off" then return nil end
+    local now = os.time()
+    if resolved ~= nil and now - resolved_at < 2 then return resolved or nil end
+
+    local v
     if cfg.backend == "api" then
         local a = api()
-        if not a then return nil end
-        return a.available() and "api" or nil
+        v = (a and a.available()) and "api" or false
+    else
+        -- local / auto 都先看本机
+        v = local_up() and "local" or false
+        if not v and cfg.backend == "auto" then
+            local a = api()
+            if a and a.available() then v = "api" end
+        end
     end
-    if not lib then return nil end
-    local ok, r = pcall(lib.rd_trans_ping)
-    return (ok and r == 1) and "local" or nil
+    resolved, resolved_at = v, now
+    return v or nil
 end
+
+-- 在线后端是否可用（不改变当前选择）：本机某段译不出时用它兜底
+function M.api_ready()
+    if cfg.backend == "off" then return false end
+    local a = api()
+    return (a and a.available()) or false
+end
+
+function M.mode() return cfg.backend end
 
 function M.config() return cfg end
 
@@ -228,6 +268,42 @@ local function merge(out, list, todo_idx, arr, c)
     return fail
 end
 
+-- 本机后端跑一批：返回 arr(按 todo 位置，失败位缺), err
+local function run_local(todo, target, budget)
+    if not lib then return nil, load_err or "no lib" end
+    local raw = lib.rd_trans_paras(cjson.encode(todo), target, budget or 0)
+    if raw == nil then return nil, M.error() end
+    local ok, res = pcall(cjson.decode, ffi.string(raw))
+    lib.rd_trans_free(raw)
+    if not ok or type(res) ~= "table" or type(res.out) ~= "table" then
+        return nil, "bad response"
+    end
+    return res.out, (type(res.error) == "string" and res.error ~= "") and res.error or nil
+end
+
+-- 在线后端跑一批（同步等结果，给自动化 / 兜底用；UI 走 submit_async）
+local function run_api(todo, target, wait)
+    local a = api()
+    if not a then return nil, api_err or "libreader_api.so not found" end
+    if a.submit(todo, target) ~= 0 then
+        -- 上一次请求还没回来：等它收掉再提交，别丢这一段
+        for _ = 1, math.max(1, math.floor((wait or 90) * 50)) do
+            local res = a.poll()
+            if res ~= nil then break end
+            ffi.C.usleep(20000)
+        end
+        if a.submit(todo, target) ~= 0 then return nil, "翻译请求忙" end
+    end
+    -- 每轮 20ms：用轮询次数计时，os.clock 是 CPU 时间，睡眠时几乎不走
+    local rounds = math.max(1, math.floor((wait or 90) * 50))
+    for _ = 1, rounds do
+        local res, err = a.poll()
+        if res ~= nil or err ~= nil then return res, err end
+        ffi.C.usleep(20000)
+    end
+    return nil, "API 超时"
+end
+
 -- paras(list, target, opts) -> out(list, nil=未译出), err
 --   opts.budget  单批字符预算（本地后端默认 800）
 --   opts.nocache 跳过缓存
@@ -253,25 +329,38 @@ function M.paras(list, target, opts)
     end
 
     if backend == "local" then
-        if not lib then
-            stats.miss, stats.fail = #todo, #todo
-            return out, load_err or "no lib"
+        local arr, lerr = run_local(todo, target, opts.budget or 0)
+        -- 本机优先：本机整批失败或部分段译不出时，用在线后端补剩下的
+        if cfg.backend == "auto" and not opts.no_fallback and M.api_ready() then
+            local missing, midx = {}, {}
+            for k, src in ipairs(todo) do
+                if type(arr and arr[k]) ~= "string" or arr[k] == "" then
+                    missing[#missing + 1] = src
+                    midx[#midx + 1] = k
+                end
+            end
+            if #missing > 0 then
+                local aarr, aerr = run_api(missing, target, opts.wait or 90)
+                if arr == nil then arr = {} end
+                if aarr then
+                    for j, k in ipairs(midx) do
+                        if type(aarr[j]) == "string" and aarr[j] ~= "" then
+                            arr[k] = aarr[j]
+                        end
+                    end
+                    if aerr then lerr = aerr end
+                elseif lerr == nil then
+                    lerr = aerr or "本机译不出，在线兜底也失败"
+                end
+            end
         end
-        local raw = lib.rd_trans_paras(cjson.encode(todo), target, opts.budget or 0)
-        if raw == nil then
+        if arr == nil then
             stats.miss, stats.fail = #todo, #todo
-            return out, M.error()
+            return out, lerr or M.error()
         end
-        local ok, res = pcall(cjson.decode, ffi.string(raw))
-        lib.rd_trans_free(raw)
-        if not ok or type(res) ~= "table" or type(res.out) ~= "table" then
-            stats.miss, stats.fail = #todo, #todo
-            return out, "bad response"
-        end
-        -- local 后端 cache 键带 target，这里补回（merge 用统一占位）
         local fail = 0
         for k, i in ipairs(todo_idx) do
-            local t = res.out[k]
+            local t = arr[k]
             if type(t) == "string" and t ~= "" then
                 out[i] = t
                 if c then c:put(list[i], target, t) end
@@ -281,30 +370,15 @@ function M.paras(list, target, opts)
         end
         if c then c:save() end
         stats.miss, stats.fail = #todo, fail
-        return out, (res.error ~= "" and res.error) or nil
+        return out, lerr
     end
 
-    -- api 后端
-    local a = api()
-    if not a then
+    -- 只走在线
+    if not api() then
         stats.miss, stats.fail = #todo, #todo
         return out, api_err or "libreader_api.so not found"
     end
-    if a.submit(todo, target) ~= 0 then
-        stats.miss, stats.fail = #todo, #todo
-        return out, "翻译请求忙"
-    end
-    local wait = opts.wait
-    if wait == nil then wait = 90 end
-    -- 每轮 20ms：用轮询次数计时，os.clock 是 CPU 时间，睡眠时几乎不走
-    local rounds = math.max(1, math.floor(wait * 50))
-    local arr, aerr
-    for _ = 1, rounds do
-        local res, err = a.poll()
-        if res ~= nil or err ~= nil then arr, aerr = res, err; break end
-        ffi.C.usleep(20000)
-    end
-    if arr == nil and aerr == nil then aerr = "API 超时" end
+    local arr, aerr = run_api(todo, target, opts.wait or 90)
     if arr == nil then
         stats.miss, stats.fail = #todo, #todo
         return out, aerr or "等待中"
@@ -328,7 +402,8 @@ end
 -- 返回 0=已提交 / -1=忙 / -2=不可用
 function M.submit_async(list, target)
     local a = api()
-    if M.backend() ~= "api" or not a then return -2 end
+    -- 只在线，或本机优先但本机这段译不出（兜底）时都走这里
+    if not a or not M.api_ready() then return -2 end
     return a.submit(list, target or "Chinese")
 end
 

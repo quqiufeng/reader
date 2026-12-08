@@ -211,13 +211,20 @@ function M.translate(paras, opts)
         return out, miss
     end
     local st = {}
-    local out = t.paras(paras, M.target, { stats = st }) or {}
+    local out = t.paras(paras, M.target,
+        { stats = st, no_fallback = opts.no_fallback, wait = opts.wait }) or {}
     return out, (st.fail or 0) + (st.hit == nil and 0 or 0)
 end
 
 ------------------------------------------------------------------- async --
 -- HTTP 后端（DeepSeek 等）走整批异步：一次提交整页待译段，主循环每帧 poll，
 -- 界面不会因为等网络而冻住。本机后端仍是逐段同步（每段 0.2s 可控）。
+-- 在线后端是否可用（本机优先时的兜底目标）
+function M.api_ready()
+    local t = T()
+    return t ~= nil and t.api_ready ~= nil and t.api_ready() or false
+end
+
 function M.api_mode()
     local t = T()
     return t ~= nil and t.backend and t.backend() == "api"

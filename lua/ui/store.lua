@@ -22,7 +22,7 @@ function M.save_settings(path, s)
         "return {theme=%q,font_size=%d,line_factor=%.1f,margin=%d,"
         .. "trans_backend=%q,trans_api_key=%q,trans_api_model=%q}\n",
         s.theme, s.font_size, s.line_factor, s.margin,
-        s.trans_backend or "local",
+        s.trans_backend or "auto",
         s.trans_api_key or "", s.trans_api_model or ""))
     f:close()
     local ok = os.rename(tmp, path)

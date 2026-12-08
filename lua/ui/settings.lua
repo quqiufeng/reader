@@ -6,8 +6,9 @@ local M = {}
 local list = require("ui.list")
 M.__index = M
 
-local BACKENDS = { "local", "api", "off" }
-local BACKEND_NAMES = { ["local"] = "本机", ["api"] = "在线 API", ["off"] = "关闭" }
+local BACKENDS = { "auto", "local", "api", "off" }
+local BACKEND_NAMES = { ["auto"] = "本机优先", ["local"] = "只本机",
+    ["api"] = "只在线", ["off"] = "关闭" }
 
 -- 文本行（API Key / 模型）可现场编辑：Enter 或 → 进入，Esc 取消。
 -- API 地址写死在 lua/ffi/api.lua 的 ENDPOINT，面板里不给改，免得手误。
@@ -56,8 +57,16 @@ end
 
 function M:rows()
     local s = self.ctx.get_settings()
-    local be = BACKEND_NAMES[s.trans_backend or "local"] or "本机"
-    if s.trans_backend == "api" then
+    local bk = s.trans_backend or "auto"
+    local be = BACKEND_NAMES[bk] or "本机优先"
+    if bk == "auto" then
+        -- 本机优先：Key 只是兜底，没有也不拦着用本机
+        if (s.trans_api_key or "") == "" then
+            be = be .. "（无在线兜底）"
+        else
+            be = be .. "（→ api.deepseek.com）"
+        end
+    elseif bk == "api" then
         if (s.trans_api_key or "") == "" then
             be = be .. "（缺 Key，api.deepseek.com）"
         else
@@ -142,7 +151,7 @@ function M:adjust(delta)
     elseif self.selected == 4 then
         s.margin = cycle(themes.MARGIN_ORDER, s.margin, delta)
     elseif self.selected == 5 then
-        s.trans_backend = cycle(BACKENDS, s.trans_backend or "local", delta)
+        s.trans_backend = cycle(BACKENDS, s.trans_backend or "auto", delta)
     elseif TEXT_ROWS[self.selected] then
         self:begin_edit(self.selected)
         return

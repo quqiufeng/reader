@@ -168,8 +168,9 @@ local settings = {
     font_size = 22,
     line_factor = 1.6,
     margin = 72,
-    -- 双语翻译后端：local=进程内 Hunyuan-MT / api=OpenAI 兼容 HTTP / off
-    trans_backend = "local",
+    -- 双语翻译后端：auto=本机优先(本机不行再走 API) / local=只本机
+    --               api=只走 OpenAI 兼容 HTTP / off=关
+    trans_backend = "auto",
     trans_api_key = "",
     trans_api_model = "deepseek-chat",
 }
@@ -178,8 +179,9 @@ if not THEMES[settings.theme] then settings.theme = "light" end
 settings.font_size = tonumber(settings.font_size) or 22
 settings.line_factor = tonumber(settings.line_factor) or 1.6
 settings.margin = tonumber(settings.margin) or 72
-if settings.trans_backend ~= "api" and settings.trans_backend ~= "off" then
-    settings.trans_backend = "local"
+if settings.trans_backend ~= "auto" and settings.trans_backend ~= "api"
+    and settings.trans_backend ~= "local" and settings.trans_backend ~= "off" then
+    settings.trans_backend = "auto"
 end
 -- 旧版本可能存了 trans_api_url，忽略即可：端点固定在 ffi/api.ENDPOINT
 settings.trans_api_url = nil
@@ -615,7 +617,8 @@ local function bil_tick()
     end
 
     -- HTTP 后端：整页一次提交，之后每帧只 poll，不阻塞主循环
-    if bil.api_mode() then
+    -- bil_queue.api：本机优先模式下本机这段没译出来，剩下的一起转给在线
+    if bil.api_mode() or bil_queue.api then
         if not bil_api then
             local rc = bil.submit_async(bil_queue.todo)
             if rc ~= 0 then
@@ -653,7 +656,18 @@ local function bil_tick()
     if now < bil_next then return end
     local item = table.remove(bil_queue.todo, 1)
     if not item then bil_queue = nil; return end
-    bil.translate({ item }, {})
+    -- no_fallback：逐段循环里不许同步等 HTTP，否则一段卡 90 秒
+    bil.translate({ item }, { no_fallback = true })
+    -- 本机这段没译出来（模型忙/输出空）：剩下的整批交给在线后端异步跑
+    local have = bil.translate({ item }, { cached_only = true })
+    if not have[1] then
+        if bil.api_ready() then
+            table.insert(bil_queue.todo, 1, item)
+            bil_queue.api = true
+            v.show_toast("本机译不出，剩下的改用在线 API", 3)
+            return
+        end
+    end
     bil_queue.done = bil_queue.done + 1
     -- 每译好一段重排一次右栏，肉眼能看到译文一段段长出来
     v.load_page(page)
