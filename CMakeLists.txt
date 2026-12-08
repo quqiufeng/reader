@@ -68,6 +68,34 @@ else()
     message(STATUS "OCR: disabled (set ORT_ROOT / ORT_INCLUDE / ORT_LIB to enable)")
 endif()
 
+# ------------------------------------------------------------- Translation --
+# Hunyuan-MT 进程内翻译：直接链 libllama.so，不走 llama-server / HTTP。
+# C ABI rd_trans_* 由 src/trans/llama_local.cpp 提供，lua/ffi/trans.lua 驱动。
+set(READER_LLAMA_ROOT "/opt/llama.cpp" CACHE PATH "llama.cpp root (include/llama.h)")
+set(READER_LLAMA_LIB  "${READER_LLAMA_ROOT}/build/bin" CACHE PATH "dir with libllama.so")
+find_library(LLAMA_LIB NAMES llama PATHS "${READER_LLAMA_LIB}" NO_DEFAULT_PATH)
+add_library(reader_trans SHARED src/trans/llama_local.cpp)
+target_include_directories(reader_trans PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/trans/thirdparty
+    ${READER_LLAMA_ROOT}/include
+    ${READER_LLAMA_ROOT}/ggml/include)
+if(LLAMA_LIB)
+    target_link_libraries(reader_trans PRIVATE ${LLAMA_LIB})
+    set_target_properties(reader_trans PROPERTIES
+        LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}
+        OUTPUT_NAME reader_trans
+        INSTALL_RPATH "$ORIGIN:${READER_LLAMA_LIB}"
+        BUILD_WITH_INSTALL_RPATH TRUE)
+    message(STATUS "TRANS: enabled (in-process libllama=${LLAMA_LIB})")
+else()
+    message(STATUS "TRANS: skipped (libllama.so not found under ${READER_LLAMA_LIB})")
+    set_target_properties(reader_trans PROPERTIES
+        LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}
+        OUTPUT_NAME reader_trans
+        INSTALL_RPATH "$ORIGIN"
+        BUILD_WITH_INSTALL_RPATH TRUE)
+endif()
+
 add_library(reader_ctl SHARED src/ctl/reader_ctl.c)
 set_target_properties(reader_ctl PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}
