@@ -83,7 +83,7 @@ function M.draw(c)
             local x = math.floor((W - total_w_now) / 2 + v.pan_x)
             draw_one(tex, tex_w, tex_h, x, page)
             if v.p2 then
-                draw_one(v.p2, v.p2w, v.p2h, x + tex_w + gap, page + 1)
+                draw_one(v.p2, v.p2w, v.p2h, x + tex_w + gap, v.p2_label or (page + 1))
             end
         else
             draw_one(tex, tex_w, tex_h, (W - tex_w) / 2 + v.pan_x, page)

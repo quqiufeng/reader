@@ -52,6 +52,8 @@ local function tidy(text)
     return (table.concat(res, "\n"):gsub("^%s*\n+", ""):gsub("\n+%s*$", ""))
 end
 
+M.tidy = tidy
+
 function M.new(ctx)
     return setmetatable({ ctx = ctx }, M)
 end

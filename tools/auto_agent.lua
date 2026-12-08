@@ -56,11 +56,12 @@ check(g and g.ok, "goto")
 local after = (a:state() or {}).state
 check(after and before and after.page ~= before.page, "page.changed")
 
-check((a:state() or {}).state.dual == true, "dual.default")
-a:dual()
-check((a:state() or {}).state.dual == false, "dual.off")
+-- 默认单栏（双击正文才开双语），所以 dual 默认 false
+check((a:state() or {}).state.dual == false, "dual.default")
 a:dual()
 check((a:state() or {}).state.dual == true, "dual.on")
+a:dual()
+check((a:state() or {}).state.dual == false, "dual.off")
 a:zoom(1.25)
 check((a:state() or {}).state.zoom == 1.25, "zoom")
 a:pan(80)

@@ -24,7 +24,8 @@ if not ttf.init() then error("TTF_Init failed") end
 local W, H = 900, 1200
 local v = {
     win_w = W, win_h = H, win_x = 0, win_y = 0,
-    fs = false, max = false, dual = true, auto_dual = false, sy = 0,
+    -- 默认单栏：双语不是常驻状态，双击正文才把右栏换成译文。
+    fs = false, max = false, dual = false, auto_dual = false, sy = 0,
     reflow = false, pending_layout = false,
     zoom = 1.0, pan_x = 0,
     scale_x = 1, scale_y = 1, ui_scale = nil,
@@ -35,7 +36,8 @@ local v = {
     resize_last_w = nil, resize_last_h = nil, force_reload = false,
     startup_sync = false, startup_at = 0,
     resize_target_w = nil, resize_target_h = nil, scale_ready = false,
-    p2 = nil, p2w = 0, p2h = 0,
+    p2 = nil, p2w = 0, p2h = 0, p2_label = nil,
+    bil = false,
     last_browse_dir = nil,
     toast = nil, toast_tex = nil, toast_w = 0, toast_h = 0, toast_until = 0,
     dialog = nil,
@@ -147,7 +149,6 @@ if wgeo and wgeo.w and wgeo.h and wgeo.w >= 480 and wgeo.h >= 480 then
         if not kmsdrm then sdl.set_window_fullscreen(win, true) end
     elseif wgeo.max and wgeo.max ~= 0 then
         v.max = true
-        v.dual = true
         sdl.maximize_window(win)
     end
     if (v.fs or v.max) then
@@ -354,6 +355,7 @@ local function invert_rgba(pixels, w, h, stride)
 end
 
 v.spread_mode = function()
+    if v.bil then return R.doc ~= nil end
     return (v.fs or v.dual) and not R.is_txt and R.doc ~= nil
 end
 
@@ -408,9 +410,19 @@ end
 v.open_chapter = function(idx, p) return R:open_chapter(idx, p) end
 v.normalize_book_path = function(path) return R:normalize(path) end
 
+local bil = require("ui.bilingual")
+
 render = require("ui.render").new({
     v = v, rd = rd, sdl = sdl, ttf = ttf, ffi = ffi, ren = ren, S = S, settings = settings,
+    bil = bil,
     get_reader = function() return R end,
+    -- 当前阅读页的正文，直接用现成的语义接口 reader.text（TXT 走 pages，
+    -- 其余格式走 rd.page_text），双语不为取文本另写一份。
+    get_page_text = function(n)
+        if not remote then return nil end
+        local r = remote:call("reader.text", { page = n + 1 })
+        return r and r.text or nil
+    end,
     get_w = function() return W end,
     get_h = function() return H end,
     get_font_body = function() return f_body end,
@@ -533,6 +545,103 @@ v.scroll_by = function(dy) return nav:scroll(dy) end
 v.set_zoom = function(z) return nav:zoom(z) end
 v.pan = function(dx) return nav:pan(dx) end
 local function toggle_dual() nav:toggle_dual() end
+
+-- 双语并排：左栏原文不动，右栏换成当前页段的译文。
+-- on = true/false 显式设置，nil 则取反。
+-- 补译排进队列，由主循环每次译一段（见 bil_tick）：
+-- 一次译 8 段要几秒，直接在双击回调里同步翻会把界面钉住。
+local bil_queue, bil_next = nil, 0
+
+local function bil_ctx()
+    return { v = v, rd = rd, settings = settings,
+             get_reader = function() return R end,
+             get_page_text = render.ctx.get_page_text }
+end
+
+-- 只把「还不在缓存里」的段落排进队列；已缓存的当场就能画出来。
+local function bil_queue_rebuild(page)
+    bil_queue = nil
+    if not bil.available() then return end
+    local paras = bil.page_paras(bil_ctx(), page)
+    if #paras == 0 then return end
+    local have = bil.translate(paras, { cached_only = true })
+    local todo = {}
+    for i = 1, #paras do
+        if not have[i] then todo[#todo + 1] = paras[i] end
+    end
+    if #todo == 0 then return end
+    bil_queue = { page = page, todo = todo, total = #paras, done = #paras - #todo }
+    bil_next = v.now() + 0.05
+end
+
+local function bil_tick()
+    if not v.bil then bil_queue = nil; return end
+    local page = R.page
+    if bil_queue and bil_queue.page ~= page then bil_queue = nil end
+    if not bil_queue then
+        if not R.book then return end
+        bil_queue_rebuild(page)
+        if not bil_queue then return end
+    end
+    local now = v.now()
+    if now < bil_next then return end
+    local item = table.remove(bil_queue.todo, 1)
+    if not item then bil_queue = nil; return end
+    bil.translate({ item }, {})
+    bil_queue.done = bil_queue.done + 1
+    -- 每译好一段重排一次右栏，肉眼能看到译文一段段长出来
+    v.load_page(page)
+    v.dirty = true
+    if #bil_queue.todo == 0 then
+        v.show_toast(string.format("译文 %d/%d 段", bil_queue.done, bil_queue.total), 2)
+        bil_queue = nil
+    else
+        bil_next = now + 0.2
+    end
+end
+v.bil_tick = bil_tick
+
+local function toggle_bil(on)
+    local want = (on == nil) and (not v.bil) or (on and true or false)
+    local restore_page
+    if want and not bil.available() then
+        v.show_toast("双语需要翻译后端：bash ~/my-trans/start_server.sh", 6)
+        v.dirty = true
+        return v.bil
+    end
+    if want and not v.bil then
+        v.bil_prev_dual = v.dual
+        v.bil_page = R.page      -- 记下单栏的页码，退出双语时回到同一处
+        -- 双语从单栏起步：先关掉双栏（双页）语义，再叠一层译文。
+        -- 双页那两个位子是「原文左页 + 原文右页」，和双语的「原文 + 译文」
+        -- 是两回事，混在一起页码和翻页步进都会错乱。
+        v.dual = false
+        v.bil = true
+        bil_queue = nil          -- 交给主循环补译，双击不阻塞
+    elseif not want then
+        v.bil = false
+        v.dual = false          -- 退出双语回到单栏（不还原进入前的双页状态）
+        bil_queue = nil
+        restore_page = v.bil_page   -- 见下面：必须等重排成单栏之后再跳
+    end
+    v.p2_label = v.bil and "译" or nil
+    v.sy = 0
+    v.pending_layout = v.reflow
+    pcall(rebuild_header_actions)
+    if R.book then v.load_page(R.page) end
+    -- 双语期间原文按半幅重排，页码空间不同（488 页 <-> 756 页）。退出双语必须
+    -- 等 load_page 把它排回单栏之后再跳，否则 goto 会按旧的半幅页码算，
+    -- 落到完全不同的地方（实测 90 -> 58）。
+    if restore_page and R.book then
+        remote:call("reader.goto", { page = restore_page })
+        R.page = restore_page
+        v.load_page(restore_page)
+    end
+    v.refresh_text()
+    v.dirty = true
+    return v.bil
+end
+v.toggle_bil = toggle_bil
 local function toggle_eye() nav:toggle_eye() end
 local function go_back(allow_window) return nav:go_back(allow_window) end
 
@@ -642,6 +751,7 @@ local input = require("ui.input").new({
     turn = function(n) turn(n) end,
     go_back = function(allow) go_back(allow) end,
     toggle_dual = function() toggle_dual() end,
+    toggle_bil = function(on) return toggle_bil(on) end,
     toggle_eye = function() toggle_eye() end,
     choose_book = function() v.choose_book() end,
     take_snapshot = function() v.take_snapshot() end,
@@ -686,6 +796,39 @@ remote = require("ui.remote").new({
     quit = function() running = false end,
     get_panel = function() return current_panel() end,
 })
+
+-- 双语语义入口（不动 lua/ui/remote.lua：那是和盒子端共用的一条链路）
+local function pair_state()
+    return { ok = true, on = v.bil and true or false,
+             target = bil.target, backend = bil.available() }
+end
+local orig_call = remote.call
+remote.call = function(self, fn, args)
+    if fn == "pair.toggle" then
+        toggle_bil(args and args.on)
+        return pair_state()
+    elseif fn == "pair.state" then
+        return pair_state()
+    elseif fn == "pair.translate" then
+        local n = (args and args.page) or R.page
+        local r = bil.translate_page({ v = v, rd = rd, settings = settings,
+                                       get_reader = function() return R end,
+                                       get_page_text = render.ctx.get_page_text },
+                                     n, args and args.count)
+        if v.bil then v.load_page(R.page) end
+        return { ok = true, done = r.done, total = r.total, miss = r.miss }
+    end
+    return orig_call(self, fn, args)
+end
+
+local orig_click = remote.click
+remote.click = function(self, id)
+    if id == "app.bil" then
+        toggle_bil(nil)
+        return { ok = true, on = v.bil and true or false }
+    end
+    return orig_click(self, id)
+end
 
 local server = nil
 if shot == "" then
@@ -760,6 +903,7 @@ end
 local loop = require("ui.loop").new({
     sdl = sdl, ffi = ffi, v = v,
     input = input, filedialog = filedialog, toast = toast, lib = lib,
+    bil_tick = function() return bil_tick() end,
     get_reader = function() return R end,
     is_running = function() return running end,
     get_server = function() return server end,

@@ -51,6 +51,9 @@ function M:save_content(path)
     local page = ctx.get_page()
     local tex, tex_w = ctx.get_tex()
     if not doc or not tex then return false end
+    -- 双语：右栏是译文（另一份文档），不能拿原文 page+1 顶替，否则截出来的
+    -- 右栏永远与屏幕上看到的不是一回事。
+    local bil_doc = v.bil and v.p2_doc or nil
 
     local function shot(idx, target_w)
         if not target_w or target_w <= 0 then return nil end
@@ -68,7 +71,18 @@ function M:save_content(path)
     local a, aw, ah = shot(page, tex_w)
     if not a then return false end
     local b, bw, bh
-    if v.p2 then b, bw, bh = shot(page + 1, v.p2w) end
+    if bil_doc then
+        local pw = rd.page_size(bil_doc, 0)
+        if pw and pw > 0 then
+            local br, bg, bb = v.page_bg_rgb()
+            b, bw, bh = rd.render_page(bil_doc, 0, v.p2w / pw, br, bg, bb)
+            if b and settings.theme == "dark" then
+                ctx.invert_rgba(b, bw, bh, bw * 4)
+            end
+        end
+    elseif v.p2 then
+        b, bw, bh = shot(page + 1, v.p2w)
+    end
     local ok = rd.save_pages_png(path, a, aw, ah, b, bw, bh, ctx.get_theme().paper, 0)
     rd.free(a)
     if b then rd.free(b) end

@@ -29,6 +29,8 @@ function M:run()
 
         local now = v.now()
         ctx.toast:tick(now)
+        -- 双语补译：每次进循环最多译一段，不阻塞事件与重绘
+        if ctx.bil_tick then ctx.bil_tick() end
         if ctx.filedialog:poll(now) then v.dirty = true end
         if v.save_pending and now >= v.save_due then
             ctx.save_state()

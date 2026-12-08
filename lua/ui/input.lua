@@ -134,7 +134,7 @@ function M:content_click(x, y)
     end
 end
 
-function M:mouse_down(x, y, button)
+function M:mouse_down(x, y, button, clicks)
     local ctx = self.ctx
     local v, S = ctx.v, ctx.S
     local browser, toc, bm, st, lib = ctx.browser, ctx.toc, ctx.bm, ctx.st, ctx.lib
@@ -213,12 +213,18 @@ function M:mouse_down(x, y, button)
             if id == "fs" then v.toggle_fs()
             elseif id == "max" then v.toggle_max()
             elseif id == "eye" then ctx.toggle_eye()
+            elseif id == "bil" then ctx.toggle_bil()
             elseif id == "dual" then ctx.toggle_dual()
             elseif id == "shot" then ctx.take_snapshot()
             elseif id == "text" then ctx.save_page_markdown()
             elseif id == "open" then ctx.choose_book()
             elseif id == "bm" then bm:show()
             elseif id == "st" then st:show()
+            end
+        elseif (clicks or 1) >= 2 then
+            local W = ctx.get_w()
+            if x >= W / 3 and x <= W * 2 / 3 then
+                ctx.toggle_bil()
             end
         else
             self:content_click(x, y)
@@ -398,7 +404,7 @@ function M:handle(ev)
             v.drag_x, v.drag_y = x, y
             self:set_cursor(false)
         else
-            self:mouse_down(x, y, button)
+            self:mouse_down(x, y, button, ev.button.clicks)
         end
     elseif t == sdl.MOUSEBUTTONUP then
         if v.preview then

@@ -2,8 +2,8 @@
 local M = {}
 M.__index = M
 
-local KEYS = { "bm", "st", "fs", "max", "eye", "dual", "shot", "text", "open" }
-local DRAW_ORDER = { "st", "bm", "fs", "max", "eye", "dual", "shot", "text", "open" }
+local KEYS = { "bm", "st", "fs", "max", "eye", "bil", "dual", "shot", "text", "open" }
+local DRAW_ORDER = { "st", "bm", "fs", "max", "eye", "bil", "dual", "shot", "text", "open" }
 
 function M.new(ctx)
     return setmetatable({ ctx = ctx }, M)
@@ -30,6 +30,7 @@ function M:rebuild()
         bm = "书签", st = "设置", fs = "全屏",
         max = v.max and "还原" or "最大化", eye = "换色",
         dual = (v.fs or v.dual) and "单栏" or "双栏",
+        bil = v.bil and "退出双语" or "双语",
         shot = "截图", text = "文字", open = "打开",
     }
     for _, k in ipairs(KEYS) do
@@ -40,7 +41,8 @@ function M:rebuild()
     self.fs_x = W - S(24) - (self.fs_w or 0)
     self.max_x = self.fs_x - S(14) - (self.max_w or 0)
     self.eye_x = self.max_x - S(14) - (self.eye_w or 0)
-    self.dual_x = self.eye_x - S(14) - (self.dual_w or 0)
+    self.bil_x = self.eye_x - S(14) - (self.bil_w or 0)
+    self.dual_x = self.bil_x - S(14) - (self.dual_w or 0)
     self.shot_x = self.dual_x - S(14) - (self.shot_w or 0)
     self.text_x = self.shot_x - S(14) - (self.text_w or 0)
     self.open_x = self.text_x - S(14) - (self.open_w or 0)
@@ -76,6 +78,7 @@ function M:hit(x)
     if x >= self.fs_x then return "fs"
     elseif x >= self.max_x then return "max"
     elseif x >= self.eye_x then return "eye"
+    elseif x >= self.bil_x then return "bil"
     elseif x >= self.dual_x then return "dual"
     elseif x >= self.shot_x then return "shot"
     elseif x >= self.text_x then return "text"

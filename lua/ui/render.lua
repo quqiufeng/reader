@@ -18,6 +18,7 @@ function M:content_sig()
         font_size = s.font_size, line_factor = s.line_factor, margin = s.margin,
         dark = s.theme == "dark",
         page_bg = (v.reflow and s.theme ~= "dark") and s.theme or 0,
+        bil = v.bil and 1 or 0,
     })
 end
 
@@ -178,16 +179,21 @@ function M:draw_preview(ren)
 end
 
 function M:render_into(idx, target_w)
+    return self:texture_for(self.ctx.get_reader().doc, idx, target_w)
+end
+
+-- 任意文档的任意页 → 纹理（左栏原文 / 右栏译文共用同一条渲染通道）
+function M:texture_for(doc, idx, target_w)
     local ctx = self.ctx
-    local v, s, R = ctx.v, ctx.settings, ctx.get_reader()
+    local v, s = ctx.v, ctx.settings
     local rd = ctx.rd
-    local pw = rd.page_size(R.doc, idx)
+    local pw = rd.page_size(doc, idx)
     local z = v.zoom or 1.2
     if pw and pw > 0 then z = target_w / pw end
     z = math.max(0.05, math.min(8.0, z))
     local br, bg, bb = v.page_bg_rgb()
     local t_rp = PROF_TS and tnow() or 0
-    local pixels, w, h, stride = rd.render_page(R.doc, idx, z, br, bg, bb)
+    local pixels, w, h, stride = rd.render_page(doc, idx, z, br, bg, bb)
     if PROF_TS then
         io.stderr:write(string.format("[prof]   render_page %d %.1f ms %dx%d\n",
             idx, (tnow() - t_rp) * 1000, w or 0, h or 0))
@@ -207,12 +213,49 @@ function M:render_into(idx, target_w)
     return t, w, h
 end
 
+-- 右栏译文：当前页的段落 → 中文（缓存优先）→ 临时 TXT → 复用 reader_native
+-- 排版，字号/行距/断行与左栏同参，所以两栏视觉一致。整段收尾：装不下的段落
+-- 推到下一屏（reader_native 自己分页），v1 只显示译文第 1 屏。
+function M:render_pair(n, target_w)
+    local ctx = self.ctx
+    local v = ctx.v
+    local bil = ctx.bil
+    if not bil then return nil, 0, 0 end
+    local _, _, _, avail_h = v.view_metrics()
+    local all, groups = bil.page_paras(ctx, n)
+    if #all == 0 then
+        if v.p2_doc then ctx.rd.close(v.p2_doc); v.p2_doc = nil end
+        return nil, 0, 0
+    end
+    local paras, gslice = {}, {}
+    for i = 1, math.min(#all, bil.screen_paras) do
+        paras[i] = all[i]
+        gslice[i] = groups and groups[i] or i
+    end
+    -- 只读缓存：绘制期间绝不发请求，否则一次翻页能把 UI 卡住几分钟
+    local list, miss = bil.translate(paras, { cached_only = true })
+    v.p2_label = string.format("译 %d/%d", #paras - miss, #paras)
+    if miss == #paras then return nil, 0, 0 end
+    local doc = bil.open_trans_doc(ctx, paras, list, target_w, avail_h, gslice)
+    if not doc then
+        if v.p2_doc then ctx.rd.close(v.p2_doc); v.p2_doc = nil end
+        return nil, 0, 0
+    end
+    -- 留着译文文档句柄：截图（app.snapshot）要按屏幕上真正显示的内容出图，
+    -- 不能像单栏那样去重渲染 page+1，否则双语截出来永远是英文下一页。
+    if v.p2_doc then ctx.rd.close(v.p2_doc) end
+    v.p2_doc = doc
+    local t, w, h = self:texture_for(doc, 0, target_w)
+    return t, w or 0, h or 0
+end
+
 function M:teardown()
     local ctx = self.ctx
     local v, sdl = ctx.v, ctx.sdl
     self:close_preview()
     if v.tex then sdl.destroy_texture(v.tex); v.tex = nil end
     if v.p2 then sdl.destroy_texture(v.p2); v.p2 = nil end
+    if v.p2_doc then ctx.rd.close(v.p2_doc); v.p2_doc = nil end
     if v.pcache then v.pcache:clear() end
     for _, t in ipairs(v.line_texs) do sdl.destroy_texture(t.tex) end
     v.line_texs = {}
@@ -297,7 +340,12 @@ function M:load_page(n, keep_scroll)
         v.tex, v.tex_w, v.tex_h = self:render_into(n, target_w)
     end
     if not v.tex then return false end
-    if spread and (n > 0 or R.chapter_mode) and n + 1 < R.total then
+    if v.bil then
+        -- 双语：右栏是译文，不再借「下一页」，左栏完全不受影响
+        v.p2, v.p2w, v.p2h = self:render_pair(n, target_w)
+    elseif spread and (n > 0 or R.chapter_mode) and n + 1 < R.total then
+        -- 退出双语：释放译文文档，别让它挂在旧页上
+        if v.p2_doc then ctx.rd.close(v.p2_doc); v.p2_doc = nil end
         local ce2 = v.pcache:take(sig .. ":" .. (n + 1))
         if ce2 then
             v.p2, v.p2w, v.p2h = ce2.tex, ce2.w, ce2.h
@@ -311,7 +359,7 @@ function M:load_page(n, keep_scroll)
     v.images = {}
     self:load_links(R.page)
     self:load_images(R.page)
-    if v.p2 then
+    if v.p2 and not v.bil then
         self:load_links(R.page + 1)
         self:load_images(R.page + 1)
     end
