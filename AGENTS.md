@@ -83,7 +83,8 @@
 ```bash
 # 构建（会自动检查/构建 shared MuPDF）
 ./tools/build.sh
-# 若 shared MuPDF 不存在：SUDO=1 ./tools/build_mupdf_shared.sh
+# MuPDF 库不存在或刚重装过源码时：SUDO=1 ./tools/build_mupdf_shared.sh
+#   （自动打「整段不跨页」补丁，幂等；SKIP_PATCH=1 跳过补丁）
 
 # 运行（推荐）
 ./tools/run.sh                  # 书库
