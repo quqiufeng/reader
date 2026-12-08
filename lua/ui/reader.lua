@@ -59,8 +59,11 @@ end
 
 -- 布局参数签名：换字号/行距/边距/版面尺寸都必须换 accel 缓存，
 -- 否则 MuPDF 会用不同布局下算出的页数表。
+-- LAYOUT_REV 是分页算法版本：MuPDF 打了「整段不跨页」补丁后页数变了，
+-- 版本号前进，旧缓存自动作废。
+local LAYOUT_REV = "p3"
 local function layout_sig(s, w, h, margin)
-    return string.format("%d-%d-%d-%dx%d",
+    return string.format("%s-%d-%d-%d-%dx%d", LAYOUT_REV,
         math.floor((s.font_size or 16) * 10 + 0.5),
         math.floor((s.line_factor or 1.6) * 100 + 0.5),
         math.floor((margin or s.margin or 72) + 0.5),

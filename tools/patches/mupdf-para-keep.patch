@@ -1,0 +1,82 @@
+--- a/source/html/html-layout.c	2026-12-08 11:19:49.711712621 +0800
++++ b/source/html/html-layout.c	2026-12-08 11:19:49.713414192 +0800
+@@ -2872,11 +2872,37 @@
+ 		}
+ 		ld->used[L] = ld->bounds[L];
+ 
+-		if (child->type == BOX_BLOCK)
+-			eop = layout_block(ctx, ld, child);
++		if (child->type == BOX_BLOCK || child->type == BOX_TABLE)
++		{
++			/* [native-reader] 整段不跨页：段落（BOX_BLOCK）或表格（BOX_TABLE）
++			 * 在当前页放不下时，整块挪到下一页页顶，绝不从中间断页。
++			 * 只有「本块整体装得进一页」（keep_y1 - keep_y0 <= 一页高度）
++			 * 才挪；自己就高过一页的长块没法不被切开，挪了也白挪、还会死循环，
++			 * 所以保持原样跨页。 */
++			float keep_page_h = ld->page[B] - ld->page[T];
++			float keep_y0 = ld->used[B];
++			float keep_ptop = 0;
++			int keep_ok = (restart == NULL && keep_page_h > 1);
++			if (keep_ok)
++				keep_ptop = ld->page[T] + floorf((keep_y0 - ld->page[T]) / keep_page_h) * keep_page_h;
++			if (child->type == BOX_BLOCK)
++				eop = layout_block(ctx, ld, child);
++			else
++				eop = layout_table(ctx, ld, child);
++			if (keep_ok)
++			{
++				float keep_y1 = ld->used[B];
++				float keep_pend = keep_ptop + keep_page_h;
++				if (keep_y1 > keep_pend + 0.01f &&
++					keep_y0 > keep_ptop + 0.01f &&
++					keep_y1 - keep_y0 <= keep_page_h - 1.0f)
++				{
++					shift_box_contents(child, 0, keep_pend - keep_y0);
++					ld->used[B] = keep_y1 + (keep_pend - keep_y0);
++				}
++			}
++		}
+ 
+-		else if (child->type == BOX_TABLE)
+-			eop = layout_table(ctx, ld, child);
+ 
+ 		else if (child->type == BOX_FLOW)
+ 		{
+--- a/source/html/txt.c	2026-12-08 11:19:49.712386232 +0800
++++ b/source/html/txt.c	2026-12-08 11:19:49.714208922 +0800
+@@ -133,7 +133,10 @@
+ 		outbuf = fz_new_buffer(ctx, 1024);
+ 		out = fz_new_output_with_buffer(ctx, outbuf);
+ 
+-		fz_write_string(ctx, out, "<!doctype html><style>body{margin:0}pre{page-break-before:always;margin:0;white-space:pre-wrap;}</style><pre>");
++		/* [native-reader] 每个自然段一个 <pre> 块：段落成为 BOX_BLOCK 之后
++		 * 才能整段不跨页（见 html-layout.c 的整段不跨页补丁）。
++		 * 换页符仍强制分页，用 pre.ff 标记。 */
++		fz_write_string(ctx, out, "<!doctype html><style>body{margin:0}pre{margin:0;white-space:pre-wrap;}pre.ff{page-break-before:always;}</style><pre>");
+ 
+ 		if (encoding == ENCODING_UTF16_LE || encoding == ENCODING_UTF16_BE)
+ 		{
+@@ -169,6 +172,14 @@
+ 
+ 			if (c == 10 || c == 13)
+ 			{
++				if (col == 0)
++				{
++					/* 空行 = 段落分隔：把空行留在上一块里再收块，
++					 * 换段时整段挪到下一页也不会把一截空白带到页首。 */
++					fz_write_byte(ctx, out, c);
++					fz_write_string(ctx, out, "</pre><pre>");
++					continue;
++				}
+ 				col = -1;
+ 				fz_write_byte(ctx, out, c);
+ 			}
+@@ -184,7 +195,7 @@
+ 			else if (c == 12)
+ 			{
+ 				col = -1;
+-				fz_write_string(ctx, out, "</pre><pre>\n");
++				fz_write_string(ctx, out, "</pre><pre class=\"ff\">\n");
+ 			}
+ 			else if (c == '<')
+ 				fz_write_string(ctx, out, "&lt;");
