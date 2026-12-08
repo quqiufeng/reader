@@ -6,6 +6,20 @@ local M = {}
 local list = require("ui.list")
 M.__index = M
 
+local BACKENDS = { "local", "api", "off" }
+local BACKEND_NAMES = { ["local"] = "本机", ["api"] = "在线 API", ["off"] = "关闭" }
+
+-- 文本行（API Key / 模型）可现场编辑：Enter 或 → 进入，Esc 取消。
+-- API 地址写死在 lua/ffi/api.lua 的 ENDPOINT，面板里不给改，免得手误。
+local TEXT_ROWS = { [6] = "trans_api_key", [7] = "trans_api_model" }
+local ROW_COUNT = 7
+
+local function mask(key)
+    key = key or ""
+    if #key <= 8 then return string.rep("*", #key) end
+    return key:sub(1, 4) .. string.rep("*", math.min(16, #key - 8)) .. key:sub(-4)
+end
+
 local function cycle(list, value, delta)
     local idx = 1
     for i, x in ipairs(list) do
@@ -21,6 +35,7 @@ function M.new(ctx)
         open = false,
         selected = 1,
         texs = {},
+        edit = nil,
     }, M)
 end
 
@@ -41,11 +56,27 @@ end
 
 function M:rows()
     local s = self.ctx.get_settings()
+    local be = BACKEND_NAMES[s.trans_backend or "local"] or "本机"
+    if s.trans_backend == "api" then
+        if (s.trans_api_key or "") == "" then
+            be = be .. "（缺 Key，api.deepseek.com）"
+        else
+            be = be .. "（api.deepseek.com）"
+        end
+    end
+    local function textval(row, v, placeholder)
+        if self.edit and self.edit.row == row then return v .. "▏" end
+        if (v or "") == "" then return placeholder end
+        return v
+    end
     return {
-        "主题    " .. (themes.NAMES[s.theme] or s.theme),
-        string.format("字号    %d", s.font_size),
-        string.format("行距    %.1f", s.line_factor),
-        string.format("边距    %d", s.margin),
+        "主题      " .. (themes.NAMES[s.theme] or s.theme),
+        string.format("字号      %d", s.font_size),
+        string.format("行距      %.1f", s.line_factor),
+        string.format("边距      %d", s.margin),
+        "翻译后端  " .. be,
+        "API Key   " .. textval(6, mask(s.trans_api_key), "(未填)"),
+        "模型      " .. textval(7, s.trans_api_model, "deepseek-chat"),
     }
 end
 
@@ -70,7 +101,8 @@ function M:build_texts()
     if self.hint_tex then ctx.sdl.destroy_texture(self.hint_tex); self.hint_tex = nil end
     self.title_tex, self.title_w, self.title_h = v.make_text("设置", f_title, theme.ink)
     self.hint_tex, self.hint_w, self.hint_h = v.make_text(
-        "↑/↓ 选择 · ←/→ 调整 · S/Esc 关闭", f_page, theme.muted)
+        self.edit and "Enter 确认 · Esc 取消 · 直接输入"
+            or "↑/↓ 选择 · ←/→ 调整 · Enter 编辑 · S/Esc 关闭", f_page, theme.muted)
 end
 
 function M:show()
@@ -93,7 +125,8 @@ function M:refresh()
 end
 
 function M:move(delta)
-    self.selected = math.max(1, math.min(4, self.selected + delta))
+    if self.edit then return end
+    self.selected = math.max(1, math.min(ROW_COUNT, self.selected + delta))
     self:rebuild()
 end
 
@@ -108,9 +141,75 @@ function M:adjust(delta)
         s.line_factor = cycle(themes.LINE_ORDER, s.line_factor, delta)
     elseif self.selected == 4 then
         s.margin = cycle(themes.MARGIN_ORDER, s.margin, delta)
+    elseif self.selected == 5 then
+        s.trans_backend = cycle(BACKENDS, s.trans_backend or "local", delta)
+    elseif TEXT_ROWS[self.selected] then
+        self:begin_edit(self.selected)
+        return
     end
     if self.selected >= 2 then ctx.v.pending_layout = ctx.v.reflow end
     ctx.apply()
+end
+
+------------------------------------------------------------------ editing --
+function M:begin_edit(row)
+    local ctx = self.ctx
+    local s = ctx.get_settings()
+    local field = TEXT_ROWS[row]
+    if not field then return end
+    self.edit = { row = row, field = field, buf = s[field] or "" }
+    if ctx.sdl.start_text_input then ctx.sdl.start_text_input() end
+    self:rebuild()
+    ctx.v.dirty = true
+end
+
+function M:end_edit(commit)
+    local ctx = self.ctx
+    local e = self.edit
+    self.edit = nil
+    if ctx.sdl.stop_text_input then ctx.sdl.stop_text_input() end
+    if e and commit then
+        ctx.get_settings()[e.field] = e.buf
+        ctx.save_settings()
+        self:sync_backend()
+    end
+    self:rebuild()
+    ctx.v.dirty = true
+end
+
+function M:commit_edit() self:end_edit(true) end
+function M:cancel_edit() self:end_edit(false) end
+
+function M:text(txt)
+    if not self.edit or not txt or txt == "" then return end
+    self.edit.buf = self.edit.buf .. txt
+    self:rebuild()
+    self.ctx.v.dirty = true
+end
+
+function M:backspace()
+    if not self.edit then return end
+    local b = self.edit.buf
+    -- 按 UTF-8 字符删，别把多字节字符切一半
+    local n = 0
+    for i = #b, 1, -1 do
+        if b:byte(i) < 0x80 or b:byte(i) >= 0xC0 then n = i break end
+    end
+    self.edit.buf = (n and n > 1) and b:sub(1, n - 1) or ""
+    self:rebuild()
+    self.ctx.v.dirty = true
+end
+
+-- 改了后端/地址/key/模型就立刻接线，不用重启
+function M:sync_backend()
+    local ok, T = pcall(require, "ffi/trans")
+    if not ok or not T or not T.setup then return end
+    local s = self.ctx.get_settings()
+    T.setup({
+        backend = s.trans_backend,
+        key = s.trans_api_key,
+        model = s.trans_api_model,
+    })
 end
 
 function M:draw()

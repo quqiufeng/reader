@@ -54,7 +54,8 @@ copy_one() {
 
 # App binaries/libs
 for f in "$BUILD/native-reader" "$BUILD/libreader_native.so" "$BUILD/libreader_ctl.so" \
-         "$BUILD/libreader_ocr.so" "$BUILD/libreader_trans.so"; do
+         "$BUILD/libreader_ocr.so" "$BUILD/libreader_trans.so" \
+         "$BUILD/libreader_api.so"; do
     [ -e "$f" ] && copy_one "$(readlink -f "$f")"
 done
 

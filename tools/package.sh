@@ -14,6 +14,10 @@ cp "$BUILD/libreader_native.so" "$BUILD/libreader_ctl.so" "$DIST/lib/"
 if [ -f "$BUILD/libreader_ocr.so" ]; then
     cp "$BUILD/libreader_ocr.so" "$DIST/lib/"
 fi
+# 在线 API 翻译后端为可选组件：没有 libcurl 时构建不出 reader_api.so
+if [ -f "$BUILD/libreader_api.so" ]; then
+    cp "$BUILD/libreader_api.so" "$DIST/lib/"
+fi
 # 翻译为可选组件：找不到 libllama.so 时构建不出 reader_trans.so（双语右栏失效）
 if [ -f "$BUILD/libreader_trans.so" ]; then
     cp "$BUILD/libreader_trans.so" "$DIST/lib/"

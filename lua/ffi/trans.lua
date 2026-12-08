@@ -13,9 +13,15 @@
 --   * 服务不可用（llama-server 没起 / 模型还在加载）时 available() 为 false，
 --     调用方自动退回单栏，原文排版一律不动。
 
+-- 两个后端，同一套 cache 与调用面：
+--   backend="local"  → 进程内 Hunyuan-MT（libreader_trans.so）
+--   backend="api"    → OpenAI 兼容 HTTP（DeepSeek 等，libreader_api.so）
+-- 选哪个由设置决定，调用方（bilingual / bil_tick）不用关心。
+
 local ffi = require("ffi")
 
 ffi.cdef [[
+int usleep(unsigned int us);
 const char *rd_trans_host(void);
 const char *rd_trans_error(void);
 int         rd_trans_ping(void);
@@ -42,6 +48,46 @@ end
 local M = { lib = lib, load_error = load_err }
 
 local cjson = require("cjson")
+
+------------------------------------------------------------------ backend --
+local cfg = { backend = "local", key = "", model = "" }
+local api_mod, api_err
+
+local function api()
+    if api_mod == nil then
+        local ok, mod = pcall(require, "ffi/api")
+        if ok then api_mod = mod else api_mod = false; api_err = tostring(mod) end
+    end
+    return api_mod or nil
+end
+
+-- setup{backend="local"|"api"|"off", key=, model=}；地址固定在 ffi/api.ENDPOINT
+function M.setup(o)
+    o = o or {}
+    cfg.backend = o.backend or cfg.backend
+    cfg.key, cfg.model = o.key or cfg.key, o.model or cfg.model
+    local a = api()
+    if a then
+        -- 地址写死在 ffi/api.ENDPOINT，这里只传 key / model
+        if cfg.backend == "api" then a.configure(cfg.key, cfg.model)
+        else a.configure("", "") end
+    end
+    return M.backend()
+end
+
+function M.backend()
+    if cfg.backend == "off" then return nil end
+    if cfg.backend == "api" then
+        local a = api()
+        if not a then return nil end
+        return a.available() and "api" or nil
+    end
+    if not lib then return nil end
+    local ok, r = pcall(lib.rd_trans_ping)
+    return (ok and r == 1) and "local" or nil
+end
+
+function M.config() return cfg end
 
 ---------------------------------------------------------------- cache (TSV) --
 local function cache_default()
@@ -120,32 +166,31 @@ end
 
 ---------------------------------------------------------------------- API --
 function M.available()
-    if not lib then return false end
-    local ok, r = pcall(lib.rd_trans_ping)
-    return ok and r == 1
+    return M.backend() ~= nil
 end
 
 function M.host()
+    local b = M.backend()
+    if b == "api" then
+        local a = api()
+        return "API " .. (a and a.ENDPOINT or "(未配置)")
+    end
     if not lib then return nil, load_err end
     return ffi.string(lib.rd_trans_host())
 end
 
 function M.error()
+    if cfg.backend == "api" then
+        local a = api()
+        if not a then return api_err or "libreader_api.so not found" end
+        return a.error()
+    end
     if not lib then return load_err or "libreader_trans.so not found" end
     return ffi.string(lib.rd_trans_error())
 end
 
--- paras(list, target, opts) -> out(list, nil=未译出), err
---   opts.budget  单批字符预算（默认 C 侧 800）
---   opts.nocache 跳过缓存
---   opts.stats   传入 table 时回填 {hit=,miss=,fail=}
-function M.paras(list, target, opts)
-    if not lib then return nil, load_err or "no lib" end
-    if type(list) ~= "table" or #list == 0 then return {}, nil end
-    opts = opts or {}
-    target = target or "Chinese"
-    local stats = opts.stats or {}
-
+-- 把 cache 命中的先填好，剩下的进 todo（两个后端共用）
+local function collect(list, target, opts)
     local c = (not opts.nocache) and M.cache() or nil
     local out, todo, todo_idx = {}, {}, {}
     local hit = 0
@@ -164,29 +209,109 @@ function M.paras(list, target, opts)
             end
         end
     end
-    stats.hit = hit
+    return out, todo, todo_idx, c, hit
+end
 
+-- 把后端返回的数组按位置写回 out 并落缓存
+local function merge(out, list, todo_idx, arr, c)
+    local fail = 0
+    for k, i in ipairs(todo_idx) do
+        local t = arr and arr[k]
+        if type(t) == "string" and t ~= "" then
+            out[i] = t
+            if c then c:put(list[i], "\1", t) end
+        else
+            fail = fail + 1
+        end
+    end
+    if c then c:save() end
+    return fail
+end
+
+-- paras(list, target, opts) -> out(list, nil=未译出), err
+--   opts.budget  单批字符预算（本地后端默认 800）
+--   opts.nocache 跳过缓存
+--   opts.stats   传入 table 时回填 {hit=,miss=,fail=}
+--   opts.wait    API 后端最长等几秒（默认 90）；0 = 不等，只提交，缺的留 nil
+-- API 后端是异步的：wait>0 时这里轮询等结果（自动化/同步调用方便），
+-- 阅读器走 submit_async + poll_async，绝不阻塞主循环。
+function M.paras(list, target, opts)
+    if type(list) ~= "table" or #list == 0 then return {}, nil end
+    opts = opts or {}
+    target = target or "Chinese"
+    local stats = opts.stats or {}
+    local backend = M.backend()
+    if not backend then
+        return nil, (cfg.backend == "api") and M.error() or (load_err or "翻译后端不可用")
+    end
+
+    local out, todo, todo_idx, c, hit = collect(list, target, opts)
+    stats.hit = hit
     if #todo == 0 then
         stats.miss, stats.fail = 0, 0
         return out, nil
     end
 
-    local body = cjson.encode(todo)
-    local raw = lib.rd_trans_paras(body, target, opts.budget or 0)
-    if raw == nil then
-        stats.miss, stats.fail = #todo, #todo
-        return out, M.error()
-    end
-    local ok, res = pcall(cjson.decode, ffi.string(raw))
-    lib.rd_trans_free(raw)
-    if not ok or type(res) ~= "table" or type(res.out) ~= "table" then
-        stats.miss, stats.fail = #todo, #todo
-        return out, "bad response"
+    if backend == "local" then
+        if not lib then
+            stats.miss, stats.fail = #todo, #todo
+            return out, load_err or "no lib"
+        end
+        local raw = lib.rd_trans_paras(cjson.encode(todo), target, opts.budget or 0)
+        if raw == nil then
+            stats.miss, stats.fail = #todo, #todo
+            return out, M.error()
+        end
+        local ok, res = pcall(cjson.decode, ffi.string(raw))
+        lib.rd_trans_free(raw)
+        if not ok or type(res) ~= "table" or type(res.out) ~= "table" then
+            stats.miss, stats.fail = #todo, #todo
+            return out, "bad response"
+        end
+        -- local 后端 cache 键带 target，这里补回（merge 用统一占位）
+        local fail = 0
+        for k, i in ipairs(todo_idx) do
+            local t = res.out[k]
+            if type(t) == "string" and t ~= "" then
+                out[i] = t
+                if c then c:put(list[i], target, t) end
+            else
+                fail = fail + 1
+            end
+        end
+        if c then c:save() end
+        stats.miss, stats.fail = #todo, fail
+        return out, (res.error ~= "" and res.error) or nil
     end
 
+    -- api 后端
+    local a = api()
+    if not a then
+        stats.miss, stats.fail = #todo, #todo
+        return out, api_err or "libreader_api.so not found"
+    end
+    if a.submit(todo, target) ~= 0 then
+        stats.miss, stats.fail = #todo, #todo
+        return out, "翻译请求忙"
+    end
+    local wait = opts.wait
+    if wait == nil then wait = 90 end
+    -- 每轮 20ms：用轮询次数计时，os.clock 是 CPU 时间，睡眠时几乎不走
+    local rounds = math.max(1, math.floor(wait * 50))
+    local arr, aerr
+    for _ = 1, rounds do
+        local res, err = a.poll()
+        if res ~= nil or err ~= nil then arr, aerr = res, err; break end
+        ffi.C.usleep(20000)
+    end
+    if arr == nil and aerr == nil then aerr = "API 超时" end
+    if arr == nil then
+        stats.miss, stats.fail = #todo, #todo
+        return out, aerr or "等待中"
+    end
     local fail = 0
     for k, i in ipairs(todo_idx) do
-        local t = res.out[k]
+        local t = arr[k]
         if type(t) == "string" and t ~= "" then
             out[i] = t
             if c then c:put(list[i], target, t) end
@@ -196,7 +321,33 @@ function M.paras(list, target, opts)
     end
     if c then c:save() end
     stats.miss, stats.fail = #todo, fail
-    return out, (res.error ~= "" and res.error) or nil
+    return out, aerr
+end
+
+-- 给 bil_tick 用的两段式：一次把整页待译段丢出去，之后每帧 poll
+-- 返回 0=已提交 / -1=忙 / -2=不可用
+function M.submit_async(list, target)
+    local a = api()
+    if M.backend() ~= "api" or not a then return -2 end
+    return a.submit(list, target or "Chinese")
+end
+
+-- 返回 arr(未就绪时 nil), err
+function M.poll_async()
+    local a = api()
+    if not a then return nil, "no api" end
+    return a.poll()
+end
+
+-- async 结果写缓存（bil_tick 收到后调用）
+function M.cache_put(list, target, arr)
+    local c = M.cache()
+    if not c then return end
+    for i, src in ipairs(list) do
+        local t = arr and arr[i]
+        if type(t) == "string" and t ~= "" then c:put(src, target or "Chinese", t) end
+    end
+    c:save()
 end
 
 -- 单段便捷入口

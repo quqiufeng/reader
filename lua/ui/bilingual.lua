@@ -215,6 +215,33 @@ function M.translate(paras, opts)
     return out, (st.fail or 0) + (st.hit == nil and 0 or 0)
 end
 
+------------------------------------------------------------------- async --
+-- HTTP 后端（DeepSeek 等）走整批异步：一次提交整页待译段，主循环每帧 poll，
+-- 界面不会因为等网络而冻住。本机后端仍是逐段同步（每段 0.2s 可控）。
+function M.api_mode()
+    local t = T()
+    return t ~= nil and t.backend and t.backend() == "api"
+end
+
+function M.submit_async(list)
+    local t = T()
+    if not t or not t.submit_async then return -2 end
+    return t.submit_async(list, M.target)
+end
+
+-- 返回 arr(未就绪为 nil), err
+function M.poll_async()
+    local t = T()
+    if not t or not t.poll_async then return nil, "no backend" end
+    return t.poll_async()
+end
+
+-- 异步结果落缓存；list 必须是提交时的同一批
+function M.cache_put(list, arr)
+    local t = T()
+    if t and t.cache_put then t.cache_put(list, M.target, arr) end
+end
+
 -- 屏幕上最多能落到几段：右栏只显示第一屏，翻整页是白translating。
 M.screen_paras = 24
 

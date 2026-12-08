@@ -168,12 +168,39 @@ local settings = {
     font_size = 22,
     line_factor = 1.6,
     margin = 72,
+    -- 双语翻译后端：local=进程内 Hunyuan-MT / api=OpenAI 兼容 HTTP / off
+    trans_backend = "local",
+    trans_api_key = "",
+    trans_api_model = "deepseek-chat",
 }
 for k, val in pairs(store.load(settings_file)) do settings[k] = val end
 if not THEMES[settings.theme] then settings.theme = "light" end
 settings.font_size = tonumber(settings.font_size) or 22
 settings.line_factor = tonumber(settings.line_factor) or 1.6
 settings.margin = tonumber(settings.margin) or 72
+if settings.trans_backend ~= "api" and settings.trans_backend ~= "off" then
+    settings.trans_backend = "local"
+end
+-- 旧版本可能存了 trans_api_url，忽略即可：端点固定在 ffi/api.ENDPOINT
+settings.trans_api_url = nil
+settings.trans_api_key = settings.trans_api_key or ""
+settings.trans_api_model = settings.trans_api_model or "deepseek-chat"
+
+-- 翻译后端按设置接入（API 未填 key 时 setup 内部会保持不可用）
+local trans_cfg_sync
+do
+    local ok, T = pcall(require, "ffi/trans")
+    if ok and T and T.setup then
+        trans_cfg_sync = function()
+            T.setup({
+                backend = settings.trans_backend,
+                key = settings.trans_api_key,
+                model = settings.trans_api_model,
+            })
+        end
+        trans_cfg_sync()
+    end
+end
 v.last_line = settings.line_factor
 v.last_margin = settings.margin
 v.last_theme = settings.theme
@@ -574,15 +601,54 @@ local function bil_queue_rebuild(page)
     bil_next = v.now() + 0.05
 end
 
+-- 异步批次的落点：等 HTTP 回来时上一批已经过期（换页/关双语）就丢弃
+local bil_api = nil
+
 local function bil_tick()
-    if not v.bil then bil_queue = nil; return end
+    if not v.bil then bil_queue, bil_api = nil, nil; return end
     local page = R.page
-    if bil_queue and bil_queue.page ~= page then bil_queue = nil end
+    if bil_queue and bil_queue.page ~= page then bil_queue, bil_api = nil, nil end
     if not bil_queue then
         if not R.book then return end
         bil_queue_rebuild(page)
         if not bil_queue then return end
     end
+
+    -- HTTP 后端：整页一次提交，之后每帧只 poll，不阻塞主循环
+    if bil.api_mode() then
+        if not bil_api then
+            local rc = bil.submit_async(bil_queue.todo)
+            if rc ~= 0 then
+                if rc == -2 then
+                    v.show_toast("API 后端未就绪：设置里填 API 地址和 Key", 4)
+                    bil_queue = nil
+                end
+                return
+            end
+            bil_api = { page = page, list = bil_queue.todo }
+            return
+        end
+        local arr, err = bil.poll_async()
+        if arr == nil and err == nil then return end -- 还在跑
+        local cur = bil_api
+        bil_api = nil
+        if err then
+            v.show_toast("翻译失败：" .. tostring(err):sub(1, 60), 4)
+            bil_queue = nil
+            v.dirty = true
+            return
+        end
+        bil.cache_put(cur.list, arr)
+        bil_queue.done = bil_queue.total
+        bil_queue = nil
+        if R.page == page then
+            v.load_page(page)
+            v.dirty = true
+        end
+        v.show_toast(string.format("译好了 %d 段", #cur.list), 2)
+        return
+    end
+
     local now = v.now()
     if now < bil_next then return end
     local item = table.remove(bil_queue.todo, 1)
@@ -605,7 +671,8 @@ local function toggle_bil(on)
     local want = (on == nil) and (not v.bil) or (on and true or false)
     local restore_page
     if want and not bil.available() then
-        v.show_toast("双语需要翻译后端：bash ~/my-trans/start_server.sh", 6)
+        v.show_toast(bil.api_mode() and "双语需要翻译后端：设置里填 API 地址和 Key"
+            or "双语需要翻译后端：本机模型未就绪（或改用在线 API）", 6)
         v.dirty = true
         return v.bil
     end

@@ -1,4 +1,6 @@
 -- 输入事件：键盘、鼠标、光标、窗口事件分发。
+local ffi = require("ffi")
+
 local M = {}
 M.__index = M
 
@@ -344,6 +346,14 @@ end
 
 function M:key_st(k)
     local st, sdl = self.ctx.st, self.ctx.sdl
+    -- 正在编辑文本行：只认确认/取消/退格，其它键交给 TEXTINPUT
+    if st.edit then
+        if k == sdl.SDLK_RETURN or k == sdl.SDLK_KP_ENTER then st:commit_edit()
+        elseif k == sdl.SDLK_ESCAPE then st:cancel_edit()
+        elseif k == sdl.SDLK_BACKSPACE then st:backspace()
+        end
+        return
+    end
     if k == sdl.SDLK_UP then st:move(-1)
     elseif k == sdl.SDLK_DOWN then st:move(1)
     elseif k == sdl.SDLK_LEFT then st:adjust(-1)
@@ -391,6 +401,12 @@ function M:handle(ev)
         self:window(ev.window.event, ev.window.data1, ev.window.data2)
     elseif t == sdl.KEYDOWN then
         self:key(ev.key.sym, ev.key.mod)
+    elseif t == sdl.TEXTINPUT then
+        -- 设置面板的 API 地址 / Key / 模型行
+        local st = ctx.st
+        if st and st.open and st.edit then
+            st:text(ffi.string(ev.text.text))
+        end
     elseif t == sdl.MOUSEMOTION then
         self:motion(ev.motion.x * v.scale_x, ev.motion.y * v.scale_y)
     elseif t == sdl.MOUSEWHEEL then

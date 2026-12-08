@@ -96,6 +96,24 @@ else()
         BUILD_WITH_INSTALL_RPATH TRUE)
 endif()
 
+# OpenAI 兼容 HTTP 后端（DeepSeek 等）：只依赖 libcurl，
+# 没有 llama.cpp 的机器也能装双语右栏。C ABI rd_api_*。
+find_package(CURL)
+find_package(Threads REQUIRED)
+if(CURL_FOUND)
+    add_library(reader_api SHARED src/trans/api_client.cpp)
+    target_include_directories(reader_api PRIVATE ${CMAKE_SOURCE_DIR}/src/trans/thirdparty)
+    target_link_libraries(reader_api PRIVATE CURL::libcurl Threads::Threads)
+    set_target_properties(reader_api PROPERTIES
+        LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}
+        OUTPUT_NAME reader_api
+        INSTALL_RPATH "$ORIGIN"
+        BUILD_WITH_INSTALL_RPATH TRUE)
+    message(STATUS "TRANS: online API backend enabled (libcurl=${CURL_LIBRARIES})")
+else()
+    message(STATUS "TRANS: online API backend skipped (libcurl not found)")
+endif()
+
 add_library(reader_ctl SHARED src/ctl/reader_ctl.c)
 set_target_properties(reader_ctl PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}
