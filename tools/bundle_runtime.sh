@@ -17,12 +17,24 @@ is_system() {
     return 1
 }
 
+# llama.cpp 与 CUDA 运行库不打进包：libggml-cuda 单个就 280MB，cublas 又 108MB，
+# 而它们由目标机自己的 llama.cpp / CUDA 提供（libreader_trans.so 的 RPATH 已带上
+# READER_LLAMA_LIB）。缺了这些库只是失去双语翻译，其余功能照常。
+is_external() {
+    case "$1" in
+        libllama.so*|libggml*.so*|libcudart.so*|libcublas*.so*|libcuda.so*|libnvidia*.so*)
+            return 0 ;;
+    esac
+    return 1
+}
+
 copy_one() {
     local path="$1"
     [ -e "$path" ] || return 0
     local base
     base="$(basename "$path")"
     is_system "$base" && return 0
+    is_external "$base" && return 0
     [ -n "${SEEN[$base]:-}" ] && return 0
     SEEN[$base]=1
 
@@ -42,7 +54,7 @@ copy_one() {
 
 # App binaries/libs
 for f in "$BUILD/native-reader" "$BUILD/libreader_native.so" "$BUILD/libreader_ctl.so" \
-         "$BUILD/libreader_ocr.so"; do
+         "$BUILD/libreader_ocr.so" "$BUILD/libreader_trans.so"; do
     [ -e "$f" ] && copy_one "$(readlink -f "$f")"
 done
 
