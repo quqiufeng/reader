@@ -347,6 +347,259 @@ check(#AP.ns_list({}).ns == 3, "api: ns_list 3 科")
 -- 坏路径必须报错而不是静默成功
 check(AP.attach({ path = TMP .. "/nope.rvd" }).ok == false, "api: attach 坏路径报错")
 
+-- ---------------------------------------------------------------- 待记忆
+-- 生词本与词库解耦：写独立 TSV，重复加入幂等，移除走 D 行追加。
+local MB = require("vocab_memo")
+local MEMO = TMP .. "/memo.tsv"
+MB.set_path(MEMO)
+check(MB.count() == 0, "memo: 初始为空")
+local a1 = MB.add({ word = "algorithm", book = "/books/a.pdf", page = 20 })
+check(a1.ok and a1.added == true and a1.count == 1, "memo: 首次加入")
+check(MB.add({ word = "algorithm" }).added == false, "memo: 重复加入幂等")
+check(MB.has("algorithm") == true, "memo: has 命中")
+MB.add({ word = "cipher" })
+local lst = MB.list()
+check(#lst == 2 and lst[1].word == "cipher", "memo: list 最近优先", lst[1] and lst[1].word)
+check(lst[2].book == "/books/a.pdf" and lst[2].page == 20, "memo: 保留书名页号")
+check(MB.remove({ word = "cipher" }).removed == true, "memo: 移除")
+check(MB.has("cipher") == false and MB.count() == 1, "memo: 移除后计数")
+check(MB.toggle({ word = "zebra" }).has == true, "memo: toggle 加入")
+check(MB.toggle({ word = "zebra" }).has == false, "memo: toggle 移除")
+
+-- 重新读盘要能回放同一状态（append-only 语义）
+MB.set_path(MEMO)
+check(MB.count() == 1 and MB.has("algorithm") and not MB.has("zebra"),
+      "memo: 重载回放 A/D 行")
+
+-- Agent 语义层：dispatch 点号命名归一
+package.path = ROOT .. "/lua/?.lua;" .. package.path
+local AP = require("core.vocab_api")
+-- 同一个实例：vocab_api 优先复用已加载的 vocab_memo，路径就还是测试用的临时文件
+local MB_API = require("vocab_memo")
+check(MB_API == MB and MB_API.path() == MEMO, "memo: api 与 UI 共用一份状态")
+check(type(AP.memo_has) == "function", "api: 载入 vocab_memo")
+check(AP.dispatch("vocab.memo.has", { word = "algorithm" }).has == true,
+      "api: memo.has 走 dispatch")
+check(AP.dispatch("vocab.memo.add", { word = "quixotic" }).added == true,
+      "api: memo.add 走 dispatch")
+check(AP.dispatch("vocab.memo.list", {}).count == 2, "api: memo.list 计数")
+check(AP.dispatch("vocab.memo.remove", { word = "quixotic" }).removed == true,
+      "api: memo.remove 走 dispatch")
+
+-- 待记列表：复习队列要「先来先背」(order=asc) + 释义，导出要能带走
+local st = AP.dispatch("vocab.memo.stats", {})
+check(st.ok and st.count == 1 and st.path == MEMO, "memo: stats 概况")
+MB.add({ word = "zebra", book = "/books/b.pdf", page = 3 })
+local asc = MB.list({ order = "asc" })
+check(#asc == 2 and asc[1].word == "algorithm" and asc[2].word == "zebra",
+      "memo: order=asc 先来先背", asc[1] and asc[1].word)
+local desc = MB.list({ order = "desc", limit = 1 })
+check(#desc == 1 and desc[1].word == "zebra", "memo: limit 生效")
+
+-- full=true 逐词 join 词库补释义（deck 已挂载）
+local full = AP.dispatch("vocab.memo.list", { full = true })
+check(full.ok and full.enriched == true and full.count == 2, "api: memo.list full 走词库")
+local withdef
+for _, w in ipairs(full.words) do if w.word == "algorithm" then withdef = w end end
+check(withdef and withdef.found == true and (withdef.def or "") ~= ""
+      and (withdef.phon or "") ~= "", "api: memo.list full 带 音标/释义",
+      withdef and withdef.def)
+check(withdef.book == "/books/a.pdf" and withdef.page == 20, "api: full 仍保留出处")
+
+-- 导出：md / tsv / json 三种都要能落盘且带释义
+local MD = TMP .. "/memo_out.md"
+local ex = AP.dispatch("vocab.memo.export", { path = MD })
+check(ex.ok and ex.count == 2 and ex.path == MD, "api: memo.export md")
+local mf = io.open(MD, "rb"); local body = mf and mf:read("*a") or ""; if mf then mf:close() end
+check(body:find("待记单词", 1, true) ~= nil and body:find("algorithm", 1, true) ~= nil
+      and body:find("算法", 1, true) ~= nil, "api: memo.export md 内容")
+local TS = TMP .. "/memo_out.tsv"
+check(AP.dispatch("vocab.memo.export", { path = TS, format = "tsv" }).ok, "api: memo.export tsv")
+local tf = io.open(TS, "rb"); local tbody = tf and tf:read("*a") or ""; if tf then tf:close() end
+check(tbody:find("^word\tphon\tpos\tdef") ~= nil, "api: memo.export tsv 表头")
+local JS = TMP .. "/memo_out.json"
+check(AP.dispatch("vocab.memo.export", { path = JS, format = "json" }).ok, "api: memo.export json")
+local jf = io.open(JS, "rb"); local jbody = jf and jf:read("*a") or ""; if jf then jf:close() end
+check(jbody:find('"words"', 1, true) ~= nil and jbody:find('"def"', 1, true) ~= nil,
+      "api: memo.export json 内容")
+check(AP.dispatch("vocab.memo.export", { path = "/nope/x.md" }).ok == false,
+      "api: memo.export 坏路径报错")
+
+-- ---------------------------------------------------------------- 记忆调度
+-- memo 管「背哪些词」，review 管「今天背哪几个」：SM-2 变体 + append-only 日志。
+-- 时钟注入，断言全是确定的；日志一行一个结果状态，重载要能还原同一队列。
+local RV = require("core.vocab_review")
+local RLOG = TMP .. "/review.tsv"
+RV.set_path(RLOG)
+local T0 = 1800000000
+RV.set_now(function() return T0 end)
+check(RV.count() == 0, "review: 初始为空")
+check(RV.resolve_grade("good") == 2 and RV.resolve_grade("认识") == 2
+      and RV.resolve_grade(0) == 0 and RV.resolve_grade("x") == nil,
+      "review: 评分解析 again/hard/good/easy + 中文 + 非法值")
+
+-- 纯计算：SM-2 骨架 1 → 6 → interval×ease
+local s1 = RV.next_state({ word = "algorithm" }, 2, T0)
+check(s1.reps == 1 and math.abs(s1.interval - 1) < 0.01, "review: 首答 1 天间", s1.interval)
+local s2 = RV.next_state({ word = "algorithm", reps = 1, interval = 1, ease = 2.5 }, 2, T0)
+check(math.abs(s2.interval - 6) < 0.01, "review: 二次答 6 天", s2.interval)
+local s3 = RV.next_state({ word = "algorithm", reps = 2, interval = 6, ease = 2.5 }, 2, T0)
+check(s3.interval > 14 and s3.interval < 17, "review: 三次答 interval×ease", s3.interval)
+local se = RV.next_state({ word = "algorithm", reps = 2, interval = 6, ease = 2.5 }, 3, T0)
+check(se.ease > 2.5 and se.interval > s3.interval, "review: easy 拉长间隔 + 涨 ease")
+local sh = RV.next_state({ word = "algorithm", reps = 2, interval = 6, ease = 2.5 }, 1, T0)
+check(sh.ease < 2.5 and sh.interval < 8, "review: hard 缩间隔 + 降 ease", sh.interval)
+local sa = RV.next_state({ word = "algorithm", reps = 5, interval = 20, ease = 1.4, lapses = 2 }, 0, T0)
+check(sa.reps == 0 and sa.lapses == 3 and sa.ease >= 1.3
+      and sa.due == T0 + 600, "review: again 归零 + 10 分钟重来", sa.due and (sa.due - T0))
+-- ease 下限夹紧，连错 30 次也不会变负、间隔不会归零
+local low = { word = "w", reps = 3, interval = 10, ease = 1.3, lapses = 0 }
+for _ = 1, 30 do low = RV.next_state(low, 0, T0) end
+check(low.ease >= 1.3 and low.ease <= 2.8 and low.lapses == 30, "review: ease 有下限")
+check(low.leech == true, "review: 反复没记住 → leech")
+-- 间隔封顶 + 抖动可复现
+local big = { word = "algorithm", reps = 9, interval = 700, ease = 2.8 }
+local b1 = RV.next_state(big, 3, T0)
+local b2 = RV.next_state(big, 3, T0)
+check(b1.interval <= 730 and b1.interval == b2.interval, "review: 封顶 + 抖动确定")
+
+-- 落盘 / 重载：后行覆盖前行
+local g = RV.grade("algorithm", "good")
+check(g and g.reps == 1, "review: 评分落盘")
+RV.grade("algorithm", "again")
+check(RV.state("algorithm").lapses == 1 and RV.state("algorithm").reps == 0,
+      "review: 同一词后行覆盖")
+RV.set_path(RLOG)
+check(RV.count() == 1 and RV.state("algorithm").lapses == 1,
+      "review: 重载回放同一状态")
+check(#RV.log({ word = "algorithm" }) == 2, "review: 日志按词过滤")
+RV.set_path(TMP .. "/nope/dir/review.tsv")
+check(RV.grade("zebra", "good") ~= nil, "review: 自动建目录写盘")
+RV.set_path(RLOG)
+
+-- API 层：到期队列 / 评分 / 统计 三件套
+MB.add({ word = "heuristic", book = "/books/a.pdf", page = 33 })
+local due = AP.dispatch("vocab.due", { now = T0 })
+check(due.ok and due.total == 3 and due.count == 2, "api: due 只放到期的", due.count)
+check(due.counts.new == 2 and due.counts.learning == 1,
+      "api: due 区分新词/学习中", due.counts.new .. "/" .. due.counts.learning)
+-- include_future 才把「10 分钟后要复习」的 again 词也捞出来
+local words = {}
+for _, w in ipairs(AP.dispatch("vocab.due", { now = T0, include_future = true }).words) do
+    words[w.word] = w
+end
+check(words.algorithm and words.algorithm.stage == "learning",
+      "api: due 带调度阶段", words.algorithm and words.algorithm.stage)
+check(words.algorithm.def ~= nil, "api: due 默认补释义")
+check(AP.dispatch("vocab.due", { now = T0, full = false }).words[1].def == nil,
+      "api: due full=false 不查词库")
+
+local r = AP.dispatch("vocab.review", { word = "algorithm", grade = "good", ts = T0 })
+check(r.ok and r.grade == 2 and math.abs(r.interval - 1) < 0.01
+      and r.due_in_days == 1, "api: review good → 1 天后", r.due_in_days)
+check(AP.dispatch("vocab.review", { word = "nothere", grade = "good", ts = T0 }).added == true,
+      "api: review 未在待记里自动加入")
+check(AP.dispatch("vocab.review", { word = "algorithm", grade = "zzz" }).ok == false,
+      "api: review 非法评分报错")
+check(AP.dispatch("vocab.review", {}).ok == false, "api: review 缺词报错")
+
+-- 队列语义：刚背过的词当天不再出现，到期的才出现
+local d0 = AP.dispatch("vocab.due", { now = T0 + 60 })
+check(d0.counts.due < d0.total, "api: 当天背过的不再进队列")
+local dLater = AP.dispatch("vocab.due", { now = T0 + 2 * 86400 })
+local inLater = false
+for _, w in ipairs(dLater.words) do if w.word == "algorithm" then inLater = true end end
+check(inLater == true, "api: 到期日重新进队列")
+
+local rs = AP.dispatch("vocab.review.stats", { now = T0 })
+check(rs.ok and rs.total >= 3 and rs.reviewed >= 2 and rs.today >= 2,
+      "api: review.stats 概况", rs.ok and rs.total and rs.reviewed)
+check(rs.path == RLOG, "api: review.stats 带日志路径")
+local rl = AP.dispatch("vocab.review.log", { word = "algorithm" })
+check(rl.ok and rl.count >= 2 and rl.records[1].grade_name ~= nil, "api: review.log 流水")
+
+-- ---------------------------------------------------------------- 索引 / 会话
+-- 日桶索引：due 升序靠 buckets，召回只扫「今天及之前」的前缀；判活靠 rec.due，
+-- 所以改期是 O(1)（旧桶里的记录惰性失效）。会话是「直到全部通过」的循环。
+local RI = require("core.review_index")
+local ix = RI.new()
+local D = 86400
+ix:add_new("w1", T0 - 3 * D)                        -- 3 天前加入，未被检查过
+ix:add_new("w2", T0 - 2 * D)
+ix:add_new("w3", T0 - 1 * D)
+check(ix:count() == 3, "index: add_new 计数", ix:count())
+check(#ix:recall({ now = T0 }) == 3, "index: 新词当天全部到期")
+check(#ix:recall({ now = T0 - 10 * D }) == 0, "index: 加入之前不算到期")
+
+-- 排过一次：1 天后到期 → 今天召回，明天也召回（due<=now）
+ix:put("w1", { word = "w1", reps = 1, interval = 1, ease = 2.5,
+               due = T0 + D, lapses = 1, flags = 1 })
+check(#ix:recall({ now = T0 }) == 2, "index: 未到期的词不召回", #ix:recall({ now = T0 }))
+check(#ix:recall({ now = T0 + D }) == 3, "index: 到期日召回")
+-- 改期（往后挪）：旧桶立刻失效，不用重建结构
+ix:put("w1", { word = "w1", reps = 2, interval = 30, ease = 2.5,
+               due = T0 + 30 * D, lapses = 1, flags = 1 })
+check(#ix:recall({ now = T0 + D }) == 2, "index: 改期后旧桶不再命中",
+      #ix:recall({ now = T0 + D }))
+check(#ix:recall({ now = T0 + 30 * D }) == 3, "index: 新到期日命中")
+
+-- 两段式 worth：先「背过且到期」，新词排后面（新词不该占队列头部）
+local order = ix:recall({ now = T0 + 40 * D, limit = 3 })
+check(order[1] and order[1].word == "w1",
+      "index: 逾期最久排第一", order[1] and order[1].word)
+-- worth 是纯函数（不走 self），参数顺序 rec, now
+check(RI.worth({ due = T0 - 7 * D, lapses = 0, ease = RI.EASE0, flags = 1 }, T0)
+      > 0, "index: 背过且逾期的 worth > 0", RI.worth({ due = T0 - 7 * D, flags = 1 }, T0))
+check(RI.worth({ due = T0 - 7 * D, lapses = 2, ease = 2.0, flags = 1 }, T0)
+      > RI.worth({ due = T0 - 7 * D, lapses = 0, ease = 2.5, flags = 1 }, T0),
+      "index: 忘得多的 worth 更高")
+
+-- forecast：按天分段，供「未来几天有多少要背」
+local fc = ix:forecast({ now = T0 + 40 * D })
+check(type(fc) == "table" and type(fc.future) == "table" and fc.overdue >= 1,
+      "index: forecast 逾期数 + 未来分段", type(fc) .. "/" .. tostring(fc.overdue))
+
+-- leech（lapses≥8）可跳过
+ix:put("w2", { word = "w2", reps = 3, interval = 5, ease = 1.3,
+               due = T0 + 40 * D, lapses = 9, leech = true })
+local noLeech = ix:recall({ now = T0 + 40 * D, skip_leech = true })
+local hasW2 = false
+for _, it in ipairs(noLeech) do if it.word == "w2" then hasW2 = true end end
+check(hasW2 == false, "index: skip_leech 跳过顽固词")
+
+-- 会话：again 回队尾、本轮结束再来一遍；全过 → done
+local sess = ix:session({ now = T0 + 40 * D })
+check(sess.total >= 1 and sess.done == false, "session: 开一轮", sess.total)
+local first = ix.session_next(sess)
+check(first ~= nil, "session: 取到第一个词", first)
+ix.session_grade(sess, first, 0)                    -- 忘记
+local sawAgain = false
+while true do
+    local w = ix.session_next(sess)
+    if not w then break end
+    if w == first then sawAgain = true end
+    ix.session_grade(sess, w, 2)
+end
+check(sawAgain == true, "session: again 的词本轮末尾再问一次")
+local rep = ix.session_report(sess)
+check(rep.done == true and rep.round >= 2, "session: 全过即完成",
+      tostring(rep.done) .. "/" .. tostring(rep.round))
+check(rep.pass == sess.total, "session: 通过的词数等于本轮总数",
+      rep.pass .. "/" .. sess.total)
+
+-- 走 API 层：session 视图给出当前词 + 释义 + 出处，评分后自动取下一个
+local sv = AP.dispatch("vocab.session", { restart = true, now = T0 })
+check(sv.ok and sv.progress and sv.progress.total > 0, "api: session 开一轮")
+check(sv.word and sv.word.word ~= nil, "api: session 有当前词")
+check(sv.word.phon ~= nil and sv.word.def ~= nil, "api: session 当前词带音标释义")
+local gv = AP.dispatch("vocab.session_grade", { grade = "good", now = T0 })
+check(gv.ok and gv.graded and gv.graded.grade == 2, "api: session_grade good")
+check(gv.graded.due_in_days == 1, "api: 评分给出下次间隔", gv.graded.due_in_days)
+local sk = AP.dispatch("vocab.session_next", { now = T0 })
+check(sk.ok == true, "api: session_next 跳过不评分")
+local rp = AP.dispatch("vocab.session_report", {})
+check(rp.ok and rp.active == true and rp.total ~= nil, "api: session_report 进度")
+
 os.execute("rm -rf '" .. TMP .. "'")
 print(string.format("[vocab] %d ok, %d fail", ok, fail))
 os.exit(fail == 0 and 0 or 1)

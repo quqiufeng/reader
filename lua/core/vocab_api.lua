@@ -262,13 +262,561 @@ function M.coverage(args)
     }
 end
 
+-- ---------------------------------------------------------------- 待记忆
+-- 用户数据，跟词库解耦：vocab.rvd 只读，「待记忆」写独立的 memo.tsv。
+-- 无参的 memo_* 才去碰文件，list 之外都不触发全量读盘。
+
+local function memo_mod()
+    -- 已加载的实例优先：否则 core.vocab_memo 与 vocab_memo 会各持一份状态
+    -- （测试里 set_path 到临时文件的就不是 UI/Agent 正在用的那个了）
+    return package.loaded["core.vocab_memo"] or package.loaded["vocab_memo"]
+        or (pcall(require, "core.vocab_memo") and package.loaded["core.vocab_memo"])
+        or (pcall(require, "vocab_memo") and package.loaded["vocab_memo"])
+        or nil
+end
+
+-- vocab.memo.add { word, book?, page? }
+function M.memo_add(args)
+    local m = memo_mod()
+    if not m then return { ok = false, error = "vocab_memo unavailable" } end
+    local r = m.add(args)
+    if r.ok then r.has = true end
+    return r
+end
+
+-- vocab.memo.remove { word }
+function M.memo_remove(args)
+    local m = memo_mod()
+    if not m then return { ok = false, error = "vocab_memo unavailable" } end
+    local r = m.remove(args)
+    if r.ok then r.has = false end
+    return r
+end
+
+-- vocab.memo.toggle { word, book?, page? }
+function M.memo_toggle(args)
+    local m = memo_mod()
+    if not m then return { ok = false, error = "vocab_memo unavailable" } end
+    local r = m.toggle(args)
+    r.has = (r.removed ~= true)
+    return r
+end
+
+-- vocab.memo.list { limit?, order?, full?, ns? }
+--   默认只给词 / 时间 / 出处（快，不碰词库）；
+--   full=true 时逐词 join 词库补 音标 / 词性 / 释义，供复习队列直接用。
+function M.memo_list(args)
+    local m = memo_mod()
+    if not m then return { ok = false, error = "vocab_memo unavailable" } end
+    args = args or {}
+    local words = m.list(args)
+    local res = { ok = true, count = m.count(), words = words,
+                  path = m.path() }
+    if not args.full then return res end
+
+    local d = getd()
+    if not d then
+        res.enriched = false
+        res.note = "词库未挂载，只返回词表本身（vocab.attach 后可补释义）"
+        return res
+    end
+    res.enriched = true
+    local nsl = split_ns(args.ns)
+    local miss, hit = 0, 0
+    for _, w in ipairs(words) do
+        local ok, e = pcall(d.lookup, d, w.word, { ns = nsl })
+        e = ok and e or nil
+        if e then
+            hit = hit + 1
+            w.found = true
+            w.phon  = e.phon
+            w.pos   = e.pos
+            w.def   = e.def
+            w.forms = e.forms
+            w.ns    = e.ns or {}
+        else
+            miss = miss + 1
+            w.found = false
+        end
+    end
+    res.hit, res.miss = hit, miss
+    return res
+end
+
+-- vocab.memo.export { format?="md"|"tsv"|"json", path?, order? }
+--   把待记列表落成一份可带走的清单（手机 / 打印 / 导入别的背单词软件）。
+--   默认 $HOME/待记单词_<日期>.md；释义一律从词库补。
+function M.memo_export(args)
+    local m = memo_mod()
+    if not m then return { ok = false, error = "vocab_memo unavailable" } end
+    args = args or {}
+    local r = M.memo_list({ order = args.order, full = true, ns = args.ns })
+    if not r.ok then return r end
+    local words = r.words
+    if #words == 0 then
+        return { ok = true, count = 0, path = nil, note = "待记列表是空的" }
+    end
+
+    local fmt = tostring(args.format or "md"):lower()
+    if fmt == "markdown" then fmt = "md" end
+    local parts = {}
+    if fmt == "tsv" then
+        parts[1] = "word\tphon\tpos\tdef\tbook\tpage"
+        for _, w in ipairs(words) do
+            parts[#parts + 1] = ("%s\t%s\t%s\t%s\t%s\t%d"):format(
+                w.word, w.phon or "", w.pos or "", (w.def or ""):gsub("\t", " "),
+                w.book or "", w.page or 0)
+        end
+    elseif fmt == "json" then
+        local okj, encoded = pcall(function() return require("cjson").encode({
+            count = #words, exported = os.time(), words = words }) end)
+        if not okj then return { ok = false, error = "cjson unavailable" } end
+        parts[1] = encoded
+    else
+        fmt = "md"
+        parts[1] = ("# 待记单词（%d 个）\n"):format(#words)
+        for i, w in ipairs(words) do
+            local head = ("%d. **%s**"):format(i, w.word)
+            if w.phon and w.phon ~= "" then head = head .. " `" .. w.phon .. "`" end
+            parts[#parts + 1] = head
+            if w.def and w.def ~= "" then
+                parts[#parts + 1] = "   - " .. w.def
+            else
+                parts[#parts + 1] = "   - （词库未收录）"
+            end
+            if w.book and w.book ~= "" then
+                parts[#parts + 1] = ("   - 出处：%s 第 %d 页"):format(w.book, w.page or 0)
+            end
+        end
+    end
+
+    local path = args.path
+    if not path or path == "" then
+        local home = os.getenv("HOME") or "."
+        local stamp = os.date("%Y%m%d")
+        local ext = fmt == "md" and "md" or fmt
+        path = ("%s/待记单词_%s.%s"):format(home, stamp, ext)
+    end
+    local f, ferr = io.open(path, "wb")
+    if not f then return { ok = false, error = "cannot write " .. tostring(path) .. ": " .. tostring(ferr) } end
+    f:write(table.concat(parts, "\n"), "\n")
+    f:close()
+    return { ok = true, count = #words, path = path, format = fmt,
+             hit = r.hit, miss = r.miss }
+end
+
+-- vocab.memo.stats → { ok, count, path, oldest, newest }
+function M.memo_stats(args)
+    local m = memo_mod()
+    if not m then return { ok = false, error = "vocab_memo unavailable" } end
+    local st = m.stats()
+    st.ok = true
+    return st
+end
+
+-- vocab.memo.has { word }
+function M.memo_has(args)
+    local m = memo_mod()
+    if not m then return { ok = false, error = "vocab_memo unavailable" } end
+    return { ok = true, word = tostring((args or {}).word or ""),
+             has = m.has((args or {}).word) }
+end
+
+-- ---------------------------------------------------------------- 记忆调度
+-- memo 回答「背哪些词」，review 回答「今天背哪几个」。两层都 append-only，
+-- 调度状态单独成文件（review.tsv），改算法不需要重写生词本。
+
+local function review_mod()
+    return package.loaded["core.vocab_review"] or package.loaded["vocab_review"]
+        or (pcall(require, "core.vocab_review") and package.loaded["core.vocab_review"])
+        or (pcall(require, "vocab_review") and package.loaded["vocab_review"])
+        or nil
+end
+
+local DAY = 86400
+
+-- 依赖 memodate 的状态快照：新词 / 学习中 / 复习中 / 熟词，外加到期判断
+local function classify(st, memots, now)
+    if not st then
+        return { is_new = true, due = memots, interval = 0, reps = 0, lapses = 0,
+                 stage = "new" }
+    end
+    local stage = "learning"
+    if st.interval >= 21 then stage = "mature"
+    elseif st.interval >= 1 then stage = "review" end
+    if st.lapses and st.lapses >= 8 then stage = "leech" end
+    return {
+        is_new = false, due = st.due, interval = st.interval,
+        ease = st.ease, reps = st.reps, lapses = st.lapses,
+        last = st.ts, stage = stage, leech = (st.lapses or 0) >= 8,
+    }
+end
+
+local function days_until(due, now)
+    return math.floor((due - now) / DAY * 10 + 0.5) / 10
+end
+
+-- vocab.due { limit?, now?, full?, ns?, include_future?, skip_leech? }
+--   到期队列：新词（还没背过）按加入时间排，老词按到期时间排（越逾期越前）。
+--   full 默认 true：队列很小（≤ limit），逐词补释义才有用。
+function M.due(args)
+    args = args or {}
+    local m = memo_mod()
+    if not m then return { ok = false, error = "vocab_memo unavailable" } end
+    local rv = review_mod()
+    if not rv then return { ok = false, error = "vocab_review unavailable" } end
+
+    local now = tonumber(args.now) or rv.now()
+    local states = rv.all()
+    local want_future = args.include_future and true or false
+    local skip_leech = args.skip_leech and true or false
+
+    local items, counts = {}, { total = 0, new = 0, due = 0, future = 0,
+                                learning = 0, mature = 0, leech = 0 }
+    for _, e in ipairs(m.list({ order = "asc" })) do
+        local c = classify(states[e.word], e.ts, now)
+        counts.total = counts.total + 1
+        if c.is_new then counts.new = counts.new + 1
+        elseif c.stage == "mature" then counts.mature = counts.mature + 1
+        elseif c.stage == "leech" then counts.leech = counts.leech + 1
+        else counts.learning = counts.learning + 1 end
+
+        local is_due = c.due <= now
+        if is_due then counts.due = counts.due + 1 else counts.future = counts.future + 1 end
+        if (is_due or want_future) and not (skip_leech and c.leech) then
+            items[#items + 1] = {
+                word = e.word, book = e.book, page = e.page,
+                added = e.ts, is_new = c.is_new, stage = c.stage,
+                due = c.due, due_in_days = days_until(c.due, now),
+                overdue_days = is_due and days_until(now, c.due) or 0,
+                interval = c.interval, ease = c.ease, reps = c.reps,
+                lapses = c.lapses, leech = c.leech,
+            }
+        end
+    end
+
+    -- 排序：逾期最久的在前，其次新词（按加入时间），最后未到期的
+    table.sort(items, function(a, b)
+        if (a.due <= now) ~= (b.due <= now) then return a.due <= now end
+        if a.due ~= b.due then return a.due < b.due end
+        return a.word < b.word
+    end)
+
+    local limit = clamp_limit(args.limit)
+    if limit < #items then
+        local cut = {}
+        for i = 1, limit do cut[i] = items[i] end
+        items = cut
+    end
+
+    local res = { ok = true, now = now, count = #items, total = counts.total,
+                  counts = counts, today = rv.today_count(now),
+                  reviewed = rv.count(), words = items }
+
+    -- 释义：默认补（队列小，值得）；full=false 可跳过
+    if args.full ~= false and #items > 0 then
+        local d = getd()
+        if d then
+            local nsl = split_ns(args.ns)
+            local hit, miss = 0, 0
+            for _, w in ipairs(items) do
+                local ok, e = pcall(d.lookup, d, w.word, { ns = nsl })
+                e = ok and e or nil
+                if e then
+                    hit = hit + 1
+                    w.found, w.phon, w.pos, w.def = true, e.phon, e.pos, e.def
+                else
+                    miss = miss + 1
+                    w.found = false
+                end
+            end
+            res.hit, res.miss = hit, miss
+        else
+            res.note = "词库未挂载，只有词本身（vocab.attach 后可补释义）"
+        end
+    end
+    return res
+end
+
+-- vocab.review { word, grade, ts? }  grade: 0..3 / again|hard|good|easy / 忘记|模糊|认识|简单
+--   词不在待记列表里会自动加入（既然都在背了，就该出现在队列里）。
+function M.review(args)
+    args = args or {}
+    local m = memo_mod()
+    if not m then return { ok = false, error = "vocab_memo unavailable" } end
+    local rv = review_mod()
+    if not rv then return { ok = false, error = "vocab_review unavailable" } end
+    local word = tostring(args.word or "")
+    if word == "" then return { ok = false, error = "missing word" } end
+    local grade = rv.resolve_grade(args.grade or args.quality or args.g)
+    if grade == nil then return { ok = false, error = "bad grade: " .. tostring(args.grade) } end
+
+    local added = false
+    if not m.has(word) then
+        local a, e = m.add({ word = word, book = args.book, page = args.page })
+        if not a or not a.ok then return { ok = false, error = e or a.error } end
+        added = true
+    end
+
+    local ts = tonumber(args.ts)
+    local st, err = rv.grade(word, grade, { ts = ts })
+    if not st then return { ok = false, error = err } end
+    -- 用同一次评分的时间基准算相对量，测试注入 ts 时结果才可复现
+    local now = ts or rv.now()
+    return {
+        ok = true, word = word, added = added,
+        grade = grade, grade_name = rv.GNAME[grade],
+        reps = st.reps, lapses = st.lapses, leech = st.leech,
+        interval = st.interval, ease = st.ease,
+        due = st.due, due_in_days = days_until(st.due, now),
+        next_in = st.due - now,
+    }
+end
+
+-- ---------------------------------------------------------------- 召回 / 会话
+-- due 回答「今天有哪些到期」，recall 回答「按什么顺序看」。顺序由
+-- review_index 定：背过又到期的在前（逾期越久、忘得越多、ease 越低越靠前），
+-- 全新词按加入时间排在后半段 —— 一次只发一批，不要一上来就摊开几百个。
+
+-- 待记列表里的新词要先进调度索引，才排得进今天的队列。
+-- memo 只管「背哪些词」，索引只管「哪天背」，两层交会在这一句：
+-- 没有调度状态的词 = 新词（due 取加入时间），越早加入越先给。
+local tracked_stamp
+local function ensure_tracked()
+    local m, rv = memo_mod(), review_mod()
+    if not m or not rv then return end
+    local list = m.list({ order = "asc" })
+    local stamp = tostring(m.path()) .. "#" .. #list
+    if tracked_stamp == stamp then return end
+    tracked_stamp = stamp
+    local words = {}
+    for i = 1, #list do words[i] = list[i].word end
+    rv.track(words)
+end
+
+-- 给词补上「怎么读 / 什么意思 / 出自哪本书第几页」，面板与 Agent 都靠它
+local function memo_index()
+    local m = memo_mod()
+    if not m then return nil end
+    local map = {}
+    for _, e in ipairs(m.list({ order = "asc" })) do
+        map[e.word] = e
+    end
+    return map
+end
+
+local function detail(word, nsl, mip)
+    local out = { word = word }
+    local src = mip and mip[word]
+    if src then out.book, out.page = src.book, src.page end
+    local d = getd()
+    if d then
+        local ok, e = pcall(d.lookup, d, word, { ns = nsl })
+        e = ok and e or nil
+        if e then
+            out.found, out.phon, out.pos, out.def = true, e.phon, e.pos, e.def
+            out.direct, out.ns = e.direct, e.ns
+        else
+            out.found = false
+        end
+    end
+    return out
+end
+
+-- vocab.recall { limit?, now?, skip_leech?, full?, ns? }
+--   有序召回：面板/复习会话取词都走这里。
+function M.recall(args)
+    args = args or {}
+    local rv = review_mod()
+    if not rv then return { ok = false, error = "vocab_review unavailable" } end
+    ensure_tracked()
+    local now = tonumber(args.now) or rv.now()
+    local limit = clamp_limit(args.limit)
+    local rows = rv.recall({ now = now, limit = limit,
+                             skip_leech = args.skip_leech,
+                             include_future = args.include_future })
+    local nsl = split_ns(args.ns)
+    local mip = memo_index()
+    local items = {}
+    for _, e in ipairs(rows) do
+        local r = e.rec
+        local it = detail(e.word, nsl, mip)
+        it.due = r.due
+        it.due_in_days = days_until(r.due, now)
+        it.overdue_days = r.due <= now and days_until(now, r.due) or 0
+        it.interval, it.ease = r.interval, r.ease
+        it.reps, it.lapses = r.reps, r.lapses
+        it.is_new = (r.flags or 0) % 2 == 0
+        it.stage = it.is_new and "new"
+            or ((r.lapses or 0) >= 8 and "leech")
+            or (r.interval >= 21 and "mature")
+            or (r.interval >= 1 and "review") or "learning"
+        items[#items + 1] = it
+    end
+
+    -- 计数：整本生词本的真实账，不受 limit 影响
+    local fc = rv.forecast({ now = now })
+    local st = M.review_stats({ now = now })
+    return { ok = true, now = now, count = #items,
+             due = fc.overdue, total = st.total or 0,
+             new = st.new, learning = st.learning, review = st.review,
+             mature = st.mature, leech = st.leech,
+             today = st.today, reviewed = st.reviewed,
+             future = fc.future, words = items }
+end
+
+-- vocab.forecast → 未来几天每天到期多少（面板上的压力条）
+function M.forecast(args)
+    args = args or {}
+    local rv = review_mod()
+    if not rv then return { ok = false, error = "vocab_review unavailable" } end
+    local fc = rv.forecast({ now = tonumber(args.now) or rv.now() })
+    fc.ok = true
+    return fc
+end
+
+-- 会话：一轮把到期的过完，按「忘记」的当场回到队尾，直到全部通过。
+-- 会话状态挂在模块上（一个 app 只有一个复习面板）。
+local sess
+local sess_view_word
+
+local function session_view(args)
+    local rv = review_mod()
+    if not rv then return { ok = false, error = "vocab_review unavailable" } end
+    local nsl = split_ns(args and args.ns)
+    local w = sess_view_word
+    local out = { ok = true, progress = rv.session_report(sess) }
+    if w then
+        local it = detail(w, nsl, memo_index())
+        it.due = nil
+        out.word = it
+    else
+        out.done = true
+    end
+    return out
+end
+
+-- vocab.session { limit?, now?, skip_leech?, restart? } → 开一轮
+function M.session(args)
+    args = args or {}
+    local rv = review_mod()
+    if not rv then return { ok = false, error = "vocab_review unavailable" } end
+    if args.restart or not sess or rv.session_report(sess).done then
+        ensure_tracked()
+        local now = tonumber(args.now) or rv.now()
+        sess = rv.session({ now = now, limit = args.limit,
+                            skip_leech = args.skip_leech })
+        sess_view_word = rv.session_next(sess)
+    end
+    return session_view(args)
+end
+
+-- vocab.session_next → 跳过当前词（不评分，直接问下一个）
+function M.session_next(args)
+    args = args or {}
+    local rv = review_mod()
+    if not rv or not sess then return { ok = false, error = "no session" } end
+    sess_view_word = rv.session_next(sess)
+    return session_view(args)
+end
+
+-- vocab.session_grade { word?, grade, book?, page? } → 评分后给下一个词
+--   词不在待记里会自动加入；grade 0（忘记）本轮结束时再问一遍。
+function M.session_grade(args)
+    args = args or {}
+    local rv = review_mod()
+    if not rv or not sess then return { ok = false, error = "no session" } end
+    local word = tostring(args.word or sess_view_word or "")
+    if word == "" then return { ok = false, error = "no current word" } end
+    local g = rv.resolve_grade(args.grade)
+    if g == nil then return { ok = false, error = "bad grade: " .. tostring(args.grade) } end
+    local st, err = rv.session_grade(sess, word, g)
+    if not st then return { ok = false, error = err } end
+    sess_view_word = rv.session_next(sess)   -- 评分完才轮到下一个
+    local res = session_view(args)
+    res.graded = { word = word, grade = g, grade_name = rv.GNAME[g],
+                   interval = st.interval, ease = st.ease,
+                   due_in_days = days_until(st.due, rv.now()), leech = st.leech }
+    return res
+end
+
+-- vocab.session_report → 只看进度，不动队列
+function M.session_report(args)
+    local rv = review_mod()
+    if not rv or not sess then return { ok = true, active = false } end
+    local r = rv.session_report(sess)
+    r.ok, r.active = true, true
+    if args and args.full then
+        local mip = memo_index()
+        r.words = {}
+        for i = 1, math.min(#sess.words, clamp_limit(args.limit or 50)) do
+            r.words[i] = detail(sess.words[i], nil, mip).word
+        end
+    end
+    return r
+end
+
+-- 会话里「当前词」的外部读取（面板/CLI 用）
+function M.session_current() return sess_view_word end
+
+-- vocab.review.stats → 队列概况（页脚 / 复习入口用，不含词表）
+function M.review_stats(args)
+    args = args or {}
+    local rv = review_mod()
+    if not rv then return { ok = false, error = "vocab_review unavailable" } end
+    local m = memo_mod()
+    local now = tonumber(args.now) or rv.now()
+    local states = rv.all()
+
+    local new, learning, review, mature, leech, due_now = 0, 0, 0, 0, 0, 0
+    local memo_total = 0
+    if m then
+        for _, e in ipairs(m.list({ order = "asc" })) do
+            memo_total = memo_total + 1
+            local st = states[e.word]
+            if not st then
+                new = new + 1
+                due_now = due_now + 1
+            else
+                if st.due <= now then due_now = due_now + 1 end
+                if (st.lapses or 0) >= 8 then leech = leech + 1
+                elseif st.interval >= 21 then mature = mature + 1
+                elseif st.interval >= 1 then review = review + 1
+                else learning = learning + 1 end
+            end
+        end
+    end
+    return { ok = true, now = now, total = memo_total,
+             new = new, learning = learning, review = review,
+             mature = mature, leech = leech,
+             due = due_now, today = rv.today_count(now),
+             reviewed = rv.count(), path = rv.path() }
+end
+
+-- vocab.review.log { word?, limit? } → 评分流水（倒序）
+function M.review_log(args)
+    local rv = review_mod()
+    if not rv then return { ok = false, error = "vocab_review unavailable" } end
+    args = args or {}
+    local rows = rv.log({ word = args.word, limit = clamp_limit(args.limit or 50) })
+    return { ok = true, count = #rows, records = rows }
+end
+
 -- 统一入口：dispatch("vocab.stats"|"stats", args) → 结果表
 -- App 内走 API[op] 直取；非 App 调用方（脚本/测试）用这个，op 带不带前缀都认。
 local OPS = { attach = true, stats = true, ns_list = true, lookup = true,
-              search = true, coverage = true, state = true }
+              search = true, coverage = true, state = true,
+              memo_add = true, memo_remove = true, memo_toggle = true,
+              memo_list = true, memo_has = true, memo_export = true,
+              memo_stats = true,
+              due = true, review = true, review_stats = true,
+              review_log = true,
+              recall = true, forecast = true, session = true,
+              session_next = true, session_grade = true,
+              session_report = true }
 
 function M.dispatch(op, args)
-    local name = tostring(op or ""):gsub("^vocab%.", "")
+    local name = tostring(op or ""):gsub("^vocab%.", ""):gsub("[%.%-]", "_")
     local h = OPS[name] and M[name]
     if not h then return { ok = false, error = "unknown vocab op: " .. tostring(op) } end
     local a = type(args) == "table" and args or {}

@@ -101,6 +101,46 @@ if vt and vt.ok then
     check(vc and vc.ok and vc.total > 0 and vc.known > 0, "vocab.coverage", vc and vc.percent)
     local vns = a:vocabNs()
     check(vns and vns.ok and #vns.ns > 0, "vocab.ns_list", vns and vns.ns and #vns.ns)
+    -- 待记列表带释义：布尔/字符串参数要能穿过 socket 白名单（jgetbool）
+    local mm = a:vocabMemoAdd("algorithm", { book = "x.pdf", page = 7 })
+    check(mm and mm.ok, "vocab.memo.add 经 socket")
+    local mf = a:vocabMemoList(5, { full = true })
+    check(mf and mf.ok and mf.enriched == true, "vocab.memo.list full 经 socket",
+          mf and tostring(mf.note))
+    local w1 = mf and mf.words and mf.words[1]
+    check(w1 and w1.word == "algorithm" and (w1.def or "") ~= "" and w1.page == 7,
+          "vocab.memo.list full 带释义与出处", w1 and w1.def)
+    local ma = a:call("vocab.memo.list", { order = "asc", limit = 1 })
+    check(ma and ma.ok and #ma.words == 1, "vocab.memo.list order/limit 经 socket")
+    local MP = dir .. "/../artifacts/memo_socket.md"
+    local ex = a:vocabMemoExport(MP, { format = "md" })
+    check(ex and ex.ok and ex.path == MP, "vocab.memo.export 经 socket", ex and ex.error)
+    -- 记忆调度经 socket：socket 层是逐字段白名单，grade/now 漏了就会静默变 nil
+    local dd = a:call("vocab.due", { limit = 5, full = false })
+    check(dd and dd.ok and type(dd.words) == "table", "vocab.due 经 socket", dd and dd.error)
+    local rv = a:call("vocab.review", { word = "algorithm", grade = "good" })
+    check(rv and rv.ok and rv.grade == 2 and rv.interval > 0,
+          "vocab.review 经 socket（grade 字符串到得了应用内）", rv and (rv.error or rv.grade))
+    local rs = a:call("vocab.review.stats", {})
+    check(rs and rs.ok and rs.reviewed >= 1, "vocab.review.stats 经 socket",
+          rs and rs.error)
+    local rl = a:call("vocab.review.log", { word = "algorithm" })
+    check(rl and rl.ok and rl.count >= 1, "vocab.review.log 经 socket", rl and rl.error)
+    -- 复习面板：socket 打开 → 拿当前词 → 评分 → 进度前进（R 键/按钮的同一条路）
+    -- 用一个每次运行都新的词：评过 good 的词要明天才到期，复用旧词会让会话是空的
+    local fresh = "heap" .. tostring(os.time()) .. tostring(math.random(1000))
+    a:vocabMemoAdd(fresh)
+    local rvp = a:call("app.review", { restart = true })
+    check(rvp and rvp.ok and rvp.open == true and rvp.progress
+          and rvp.progress.total >= 1, "app.review 开会话经 socket",
+          rvp and (rvp.error or tostring(rvp.open)))
+    local rg = a:call("app.review_grade", { grade = "good" })
+    check(rg and rg.ok and rg.progress and rg.progress.pass >= 1,
+          "app.review_grade 评分经 socket", rg and (rg.error or tostring(rg.progress and rg.progress.pass)))
+    check(a:call("app.review", { open = false }).open == false,
+          "app.review open=false 关面板经 socket")
+    a:vocabMemoRemove(fresh)
+    a:vocabMemoRemove("algorithm")
 else
     print("SKIP vocab.*（无词库文件，attach: " .. tostring(vt and vt.error) .. "）")
 end

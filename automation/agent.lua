@@ -154,6 +154,62 @@ end
 -- 可用科目名列表
 function Agent:vocabNs() return self:call("vocab.ns_list") end
 
+-- 待记忆（生词本）：add/remove/toggle 都只记词，可选 book/page 上下文
+function Agent:vocabMemoAdd(word, o)
+    o = o or {}
+    return self:call("vocab.memo.add", { word = word, book = o.book, page = o.page })
+end
+
+function Agent:vocabMemoRemove(word)
+    return self:call("vocab.memo.remove", { word = word })
+end
+
+function Agent:vocabMemoToggle(word, o)
+    o = o or {}
+    return self:call("vocab.memo.toggle", { word = word, book = o.book, page = o.page })
+end
+
+-- 待记列表：full=true 时逐词 join 词库补 音标/词性/释义（复习队列用）
+function Agent:vocabMemoList(limit, o)
+    o = o or {}
+    return self:call("vocab.memo.list", {
+        limit = limit, order = o.order, full = o.full, ns = o.ns,
+    })
+end
+
+-- 待记列表 → 落成清单文件（md/tsv/json），默认 ~/待记单词_<日期>.md
+function Agent:vocabMemoExport(path, o)
+    o = o or {}
+    return self:call("vocab.memo.export", {
+        path = path, format = o.format, order = o.order, ns = o.ns,
+    })
+end
+
+function Agent:vocabMemoStats() return self:call("vocab.memo.stats") end
+
+-- 记忆调度（SM-2 变体）：due = 今天该背的，review = 评一次分
+--   grade: 0/1/2/3 或 again/hard/good/easy 或 忘记/模糊/认识/简单
+function Agent:vocabDue(limit, o)
+    o = o or {}
+    return self:call("vocab.due", {
+        limit = limit, full = o.full, ns = o.ns,
+        include_future = o.include_future, skip_leech = o.skip_leech,
+    })
+end
+
+function Agent:vocabReview(word, grade, o)
+    o = o or {}
+    return self:call("vocab.review", {
+        word = word, grade = grade, book = o.book, page = o.page,
+    })
+end
+
+function Agent:vocabReviewStats() return self:call("vocab.review.stats") end
+
+function Agent:vocabReviewLog(word, limit)
+    return self:call("vocab.review.log", { word = word, limit = limit })
+end
+
 -- 书库
 function Agent:library() return decode(self.c:call("reader.list")) end
 function Agent:libraryOpen() return self:call("app.library") end

@@ -193,6 +193,37 @@ elseif cmd == "vocab-lookup" or cmd == "vocab" then
     emit(a:vocabLookup(arg[2], arg[3]))
 elseif cmd == "vocab-search" then
     emit(a:vocabSearch(arg[2], { mode = arg[3], scope = arg[4], limit = num(5) }))
+elseif cmd == "vocab-memo" then
+    -- reader-agent vocab-memo [limit] [full]   full=带释义（复习队列用）
+    local full = false
+    for i = 2, #arg do if arg[i] == "full" or arg[i] == "--full" then full = true end end
+    emit(a:vocabMemoList(num(2), { full = full }))
+elseif cmd == "vocab-memo-export" then
+    emit(a:vocabMemoExport(arg[2], { format = arg[3] }))
+elseif cmd == "vocab-memo-stats" then
+    emit(a:vocabMemoStats())
+elseif cmd == "vocab-due" then
+    -- reader-agent vocab-due [limit] [full|plain]
+    local full, future, skip = nil, false, false
+    for i = 2, #arg do
+        if arg[i] == "plain" then full = false
+        elseif arg[i] == "future" then future = true
+        elseif arg[i] == "no-leech" then skip = true end
+    end
+    emit(a:vocabDue(num(2), { full = full, include_future = future, skip_leech = skip }))
+elseif cmd == "vocab-review" then
+    -- reader-agent vocab-review <word> <again|hard|good|easy|0..3>
+    emit(a:vocabReview(arg[2], arg[3]))
+elseif cmd == "vocab-review-stats" then
+    emit(a:vocabReviewStats())
+elseif cmd == "vocab-review-log" then
+    emit(a:vocabReviewLog(arg[2], num(3)))
+elseif cmd == "vocab-memo-add" then
+    emit(a:vocabMemoAdd(arg[2]))
+elseif cmd == "vocab-memo-remove" then
+    emit(a:vocabMemoRemove(arg[2]))
+elseif cmd == "vocab-memo-toggle" then
+    emit(a:vocabMemoToggle(arg[2]))
 elseif cmd == "vocab-coverage" then
     emit(a:vocabCoverage({ page = num(2) }))
 elseif cmd == "raw" then
@@ -200,7 +231,7 @@ elseif cmd == "raw" then
 elseif cmd == "quit" then
     emit(a:quit())
 else
-    print("usage: reader-agent state|open|text|read|next|prev|goto|toc|bookmark|library|history|settings|scroll|zoom|pan|capture|snapshot|markdown|vocab-stats|vocab-lookup|vocab-search|vocab-coverage|vocab-ns|quit")
+    print("usage: reader-agent state|open|text|read|next|prev|goto|toc|bookmark|library|history|settings|scroll|zoom|pan|capture|snapshot|markdown|vocab-stats|vocab-lookup|vocab-search|vocab-coverage|vocab-memo|vocab-memo-add|vocab-memo-remove|vocab-memo-toggle|vocab-memo-export|vocab-memo-stats|vocab-due|vocab-review|vocab-review-stats|vocab-review-log|vocab-ns|quit")
     os.exit(2)
 end
 

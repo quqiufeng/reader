@@ -114,6 +114,14 @@ local function jgetnum(s, key)
     return v and tonumber(v) or nil
 end
 
+-- JSON 布尔：手写扫描器没有 jgetbool，`"full":true` 之前会被整体丢掉
+local function jgetbool(s, key)
+    local v = s:match('"' .. key .. '"%s*:%s*(%a+)')
+    if v == "true" then return true end
+    if v == "false" then return false end
+    return nil
+end
+
 local function jgetfloat(s, key)
     local v = s:match('"' .. key .. '"%s*:%s*(%-?%d+%.?%d*)')
     return v and tonumber(v) or nil
@@ -206,6 +214,19 @@ function M:handle(line)
             font_size = jgetnum(line, "font_size"),
             line_factor = jgetfloat(line, "line_factor"),
             margin = jgetnum(line, "margin"),
+            -- 待记列表 / 导出：full 带释义、order 排向、format 落盘格式
+            full = jgetbool(line, "full"),
+            order = jget(line, "order"),
+            format = jget(line, "format"),
+            -- 记忆调度：评分档位 / 出处 / 到期队列开关；now/ts 供测试注入时钟
+            grade = jget(line, "grade"),
+            book = jget(line, "book"),
+            ts = jgetnum(line, "ts"),
+            now = jgetnum(line, "now"),
+            include_future = jgetbool(line, "include_future"),
+            skip_leech = jgetbool(line, "skip_leech"),
+            restart = jgetbool(line, "restart"),
+            open = jgetbool(line, "open"),
         }
         if not H.call then return jser({ ok = false, error = "no call handler" }) end
         return jser(H.call(fn, args))
