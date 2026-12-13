@@ -114,6 +114,43 @@ local c_all = tsv:coverage(text)
 local c_ky  = tsv:coverage(text, { ns = "考研" })
 check(c_all.ratio > c_ky.ratio, "coverage: 全库 > 考研", c_all.ratio .. " / " .. c_ky.ratio)
 
+-- 所有格 's + HTML 实体：两处都是《乔布斯传》/《Django 6》真实书验收踩出来的
+local norm = require("vocab_norm")
+
+local function cands(w)
+    local t = {}
+    for _, x in ipairs(norm.lemma_candidates(norm.norm_word(w))) do t[#t + 1] = x end
+    return t
+end
+local function has_cand(list, w)
+    for _, x in ipairs(list) do if x == w then return true end end
+    return false
+end
+
+check(has_cand(cands("algorithm's"), "algorithm"), "lemma: 所有格 's 剥成原形")
+check(has_cand(cands("Jobs's"), "jobs") and has_cand(cands("Jobs's"), "job"),
+      "lemma: 所有格再折一层（jobs's → jobs → job）")
+check(not has_cand(cands("Jobs's"), "jobs'"), "lemma: 不产尾撇号候选")
+check(has_cand(cands("algorithms'"), "algorithm"), "lemma: 复数所有格 s' 走复数规则")
+
+local function toks(s)
+    local t = {}
+    for w in norm.tokens(s) do t[#t + 1] = w end
+    return t
+end
+local e = toks("a &gt; b &lt; c &nbsp; d")
+check(#e == 4 and e[1] == "a" and e[4] == "d", "tokens: 命名实体不成词", table.concat(e, ","))
+check(#toks("one&#8212;two") == 2, "tokens: 数字实体不粘连")
+check(toks("one\226\128\148two")[1] == "one" and #toks("one\226\128\148two") == 2,
+      "tokens: 真破折号是分隔符")
+check(toks("here\226\128\153s")[1] == "here's", "tokens: 弯撇号归一成 ASCII")
+
+local c_poss = tsv:coverage("algorithm's ability")
+check(c_poss.total == 2 and c_poss.ratio == 1, "coverage: 所有格计入命中",
+      ("%d/%d"):format(c_poss.known, c_poss.total))
+local c_ent = tsv:coverage("zebra &gt; quixotic")
+check(c_ent.total == 2, "coverage: 实体不污染分母", tostring(c_ent.total))
+
 -- ---------------------------------------------------------------- 二进制后端
 -- 走真实构建器，避免测试里手搓格式漂移
 local rvd = TMP .. "/vocab.rvd"

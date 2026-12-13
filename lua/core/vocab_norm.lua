@@ -17,9 +17,26 @@ local function norm_word(w)
 end
 
 -- 词形折叠候选（不追语言学正确，只为提高阅读命中率）
-local function lemma_candidates(w)
+-- depth 只用来给「所有格再折一层」限深：jobs's → jobs → job
+local lemma_candidates
+lemma_candidates = function(w, depth)
     local c = {}
     local n = #w
+    -- 所有格：word's → word。传记里 jobs's / apple's / object's 高频，
+    -- 不剥就全算未收录（《乔布斯传》实测 1098 词次、228 词形）。
+    -- 复数所有格 s' 不用单独管：norm_word 已经把词尾标点剥掉了。
+    if n > 2 and w:sub(-2) == "'s" then
+        local base = w:sub(1, n - 2)
+        if #base >= 2 then
+            c[#c + 1] = base
+            -- 再折一层：jobs's → jobs（不在）→ job（在）
+            if (depth or 0) < 1 then
+                for _, x in ipairs(lemma_candidates(base, (depth or 0) + 1)) do
+                    c[#c + 1] = x
+                end
+            end
+        end
+    end
     if n > 3 then
         if w:sub(-3) == "ies" then c[#c + 1] = w:sub(1, n - 3) .. "y" end
         if w:sub(-2) == "es"  then c[#c + 1] = w:sub(1, n - 2) end
@@ -47,7 +64,8 @@ local function lemma_candidates(w)
     end
     local seen, out = {}, {}
     for _, x in ipairs(c) do
-        if x ~= w and #x >= 2 and not seen[x] then
+        -- 排除带尾撇号的候选：jobs's 会同时折出 "jobs'"，纯噪声
+        if x ~= w and #x >= 2 and x:sub(-1) ~= "'" and not seen[x] then
             seen[x] = true
             out[#out + 1] = x
         end
@@ -55,9 +73,71 @@ local function lemma_candidates(w)
     return out
 end
 
+-- ---------------------------------------------------------------- HTML 实体
+--
+-- EPUB/XHTML 原文去标签后会残留实体：命名实体（&gt; &lt; &nbsp; &amp;）被分词
+-- 成 gt/lt/nbsp/amp ——《Django 6》实测 gt 1514 次、lt 961 次，直接挤进「未收录
+-- 高频词」第一名。数字实体（&#8212;）本身不会变 token（首位是数字），但解出来
+-- 更正确，顺手一起做。
+--
+-- 策略：认识的命名实体转真字符，**不认识的直接变空格**（宁可丢一个符号，也不要
+-- 让 "nbsp" 这种伪词污染覆盖率分母）。数字实体转 UTF-8。
+
+local ENTITY = {
+    amp = "&", lt = "<", gt = ">", quot = '"', apos = "'", nbsp = " ",
+    mdash = "\226\128\148", ndash = "\226\128\147", minus = "\226\136\146",
+    hellip = "\226\128\166", bull = "\226\128\162",
+    lsquo = "\226\128\152", rsquo = "\226\128\153",
+    ldquo = "\226\128\156", rdquo = "\226\128\157",
+    sbquo = "\226\128\154", bdquo = "\226\128\158",
+    dagger = "\226\128\160", permil = "\226\128\176",
+    middot = "\194\183", copy = "\194\169", reg = "\194\174",
+    trade = "\226\132\162", deg = "\194\176", plusmn = "\194\177",
+    times = "\195\151", divide = "\195\183", frac12 = "\194\189",
+    laquo = "\194\171", raquo = "\194\187", sect = "\194\167",
+    para = "\194\182", cent = "\194\162", pound = "\194\163",
+    yen = "\194\165", euro = "\226\130\172", curren = "\194\164",
+}
+
+local function utf8_char(c)
+    if not c or c < 0 or c > 0x10FFFF then return " " end
+    if c < 0x80 then return string.char(c) end
+    if c < 0x800 then
+        return string.char(0xC0 + math.floor(c / 0x40), 0x80 + c % 0x40)
+    end
+    if c < 0x10000 then
+        return string.char(0xE0 + math.floor(c / 0x1000),
+                           0x80 + math.floor(c / 0x40) % 0x40, 0x80 + c % 0x40)
+    end
+    return string.char(0xF0 + math.floor(c / 0x40000),
+                       0x80 + math.floor(c / 0x1000) % 0x40,
+                       0x80 + math.floor(c / 0x40) % 0x40, 0x80 + c % 0x40)
+end
+
+local function decode_entities(text)
+    if not text or not text:find("&", 1, true) then return text end
+    if text:find("&#", 1, true) then
+        text = text:gsub("&#[xX](%x+);", function(h) return utf8_char(tonumber(h, 16)) end)
+        text = text:gsub("&#(%d+);",    function(d) return utf8_char(tonumber(d)) end)
+    end
+    return (text:gsub("&(%a[%w]-);", function(name)
+        return ENTITY[name:lower()] or " "
+    end))
+end
+
 -- 分词：字母开头，词内允许连字符与撇号
+--
+-- 1) 先做实体归一，所有按 tokens 计的统计（coverage 等）自动免疫 &gt;/&nbsp;
+-- 2) 弯引号 ’ ‘ 先转成 ASCII 撇号。字符类里**不能**直接写 ’ —— Lua 模式按字节
+--    匹配，'’' 的三个字节 E2 80 99 会各自成为类成员，于是破折号 E2 80 94 的前
+--    两字节被当成词内字符吞进 token（实测 "one—two" → "one\226\128"）。转成
+--    ASCII 后字符类纯 ASCII，多字节标点一律是分隔符。
 local function tokens(text)
-    return (text or ""):gmatch("[%a][%a%-'’]*")
+    text = decode_entities(text or "")
+    if text:find("\226\128\152", 1, true) or text:find("\226\128\153", 1, true) then
+        text = text:gsub("\226\128\152", "'"):gsub("\226\128\153", "'")
+    end
+    return text:gmatch("[%a][%a%-']*")
 end
 
 -- 32 位哈希（bin 文件的桶下标要用它，读侧写侧必须一致）
