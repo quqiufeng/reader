@@ -8,8 +8,38 @@
 -- 数据源: ~/.local/share/native-reader/vocab/all/INDEX.tsv (file/words/rows)
 
 local HOME = os.getenv("HOME")
-local ROOT = HOME .. "/.local/share/native-reader/vocab/all"
-local OUTDIR = HOME .. "/vocab-covers"
+local function has_index(d)
+    local f = io.open(d .. "/INDEX.tsv", "rb")
+    if f then f:close() return true end
+    return false
+end
+-- 仓库根：支持 ./tools/x.lua、tools/x.lua、绝对路径、符号链接调用
+local function repo_base()
+    local a = (arg and arg[0] or ""):gsub("^@", "")
+    local b = a:match("^(.*)/[Tt]ools/[^/]+$")
+    if b and b ~= "" then return b end
+    if a:match("^[Tt]ools/[^/]+$") then return "." end
+    return nil
+end
+
+local function vocab_tsv_root()
+    local env = os.getenv("READER_VOCAB_ROOT")
+    if env and has_index(env) then return env end
+    local base = repo_base()
+    if base and has_index(base .. "/vocab-data/tsv") then return base .. "/vocab-data/tsv" end
+    if has_index("vocab-data/tsv") then return "vocab-data/tsv" end
+    return HOME .. "/.local/share/native-reader/vocab/all"
+end
+
+local ROOT = vocab_tsv_root()
+-- 默认落到仓库 vocab-data/covers/（与备份同目录）；仓库外仍回 $HOME/vocab-covers
+local OUTDIR = (function()
+    local base = repo_base()
+    if base and (base == "." or has_index(base .. "/vocab-data/tsv")) then
+        return base .. "/vocab-data/covers"
+    end
+    return HOME .. "/vocab-covers"
+end)()
 
 local mode = "all"
 for i = 1, #arg do

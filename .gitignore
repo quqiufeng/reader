@@ -49,3 +49,7 @@ tmpbench/
 mem.bin
 mem.idx
 mem.lock
+
+# 词库数据备份（vocab-data/）：封面与校验报告入库，175 MB TSV 与 .rvd 只作本地备份
+vocab-data/tsv/
+vocab-data/vocab.rvd

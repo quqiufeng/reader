@@ -20,8 +20,26 @@ local ffi = require("ffi")
 local M = {}
 
 local HOME = os.getenv("HOME") or ""
-local DEFAULT_ROOT = HOME .. "/.local/share/native-reader/vocab/all"
 local DEFAULT_RVD  = HOME .. "/.local/share/native-reader/vocab/vocab.rvd"
+
+-- TSV 词表根目录：$READER_VOCAB_ROOT > 仓库内 vocab-data/tsv > 数据目录旧位。
+-- 仓库布局把 175 MB 中间产物放在 vocab-data/tsv/（见 tools/vocab_covers.lua），
+-- 安装布局仍在 ~/.local/share/native-reader/vocab/all，两者都认。
+local function has_index(d)
+    local f = io.open(d .. "/INDEX.tsv", "rb")
+    if f then f:close() return true end
+    return false
+end
+
+local DEFAULT_ROOT = (function()
+    local env = os.getenv("READER_VOCAB_ROOT")
+    if env and has_index(env) then return env end
+    local src = (debug.getinfo(1, "S").source or ""):gsub("^@", "")
+    local base = src:match("^(.*)/lua/core/[^/]+$")
+    if base and has_index(base .. "/vocab-data/tsv") then return base .. "/vocab-data/tsv" end
+    if has_index("vocab-data/tsv") then return "vocab-data/tsv" end
+    return HOME .. "/.local/share/native-reader/vocab/all"
+end)()
 
 -- ---------------------------------------------------------------- 工具
 

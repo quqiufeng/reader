@@ -12,7 +12,21 @@
 --   6. 文件内无重复词（小写后）
 --   7. 乱码探针：出现替换字符、控制字符、连续非 UTF-8 字节
 
-local root = arg[1] and arg[1]:gsub("/+$", "") or (os.getenv("HOME") .. "/.local/share/native-reader/vocab/all")
+local function has_index(d)
+    local f = io.open(d .. "/INDEX.tsv", "rb")
+    if f then f:close() return true end
+    return false
+end
+local function vocab_tsv_root()
+    local env = os.getenv("READER_VOCAB_ROOT")
+    if env and has_index(env) then return env end
+    local base = (arg and arg[0] or ""):gsub("^@", ""):match("^(.*)/tools/[^/]+$")
+    if base and has_index(base .. "/vocab-data/tsv") then return base .. "/vocab-data/tsv" end
+    if has_index("vocab-data/tsv") then return "vocab-data/tsv" end
+    return (os.getenv("HOME") or "") .. "/.local/share/native-reader/vocab/all"
+end
+
+local root = (arg[1] and arg[1]:gsub("/+$", "")) or vocab_tsv_root()
 
 local function sh(cmd)
     local p = io.popen(cmd)
