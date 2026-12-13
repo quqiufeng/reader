@@ -4,11 +4,24 @@
 -- 堆上约 39 MB。每次开书都付这个代价不可接受。
 -- 这里把合并结果落成一个扁平二进制文件：
 --
---   [header 80B][entries n×40B][buckets nb×4B][ns n×16B][string pool]
+--   [header 144B][entries n×32B][buckets nb×4B][ns n×16B]
+--   [ns 掩码组合表 ncombo×8B][decks nd×24B][deck word ids（delta-varint）][string pool]
 --
 --   v2 相对 v1：entry 加 8 字节 ns_mask（科目位掩码，最多 64 个科目），
 --   尾部加 namespace 表（名字 + 词数 + 行数）。ns 名字本身也放同一个
 --   字符串池里，所以池是「ns 名在前、词条串在后」的一段连续字节。
+--
+--   v3 相对 v2：加 deck 段（每份源词表一行 + 自己的词 id 列表）。
+--   这让 .rvd 同时成为「权威源」和「运行时索引」：967 份 TSV 的 175 MB
+--   被压成 10.5 MB（80,563 词：池 4.3 MB + deck 段 2.1 MB；词表归属用
+--   delta-varint id 列表表示，212 万条收录压到 2.1 MB），不再需要中间
+--   TSV 阶段；要文本时 vocab_build --export-tsv 反导出即可重建。
+--
+--   v4 相对 v3：科目掩码去重。8 万词里只有 6,209 种「科目组合」（59% 的
+--   词只属 1 个科目），每个词存 8 字节 u64 是纯浪费 → 改成「唯一组合表
+--   + u16 下标」。entry 40 B → 32 B（8 个词一条 cache line），旧 629 KB
+--   掩码段变 205 KB（组合表 49 KB + 下标 158 KB）。
+--   对外语义不变：lookup 返回的 entry.ns_mask 仍是 u64 位掩码。
 --
 --   打开 = mmap 一次（页缓存命中时 ~0.1 ms），不解析、不建 Lua 表；
 --   bucket 是开放寻址哈希，命中后直接 memcmp 比较池内字节，
@@ -20,10 +33,11 @@ local bit = require("bit")
 local norm = require("vocab_norm")
 
 local MAGIC        = "RDRVOCAB"
-local VERSION      = 2
-local HEADER_SIZE  = 80
-local ENTRY_SIZE   = 40
+local VERSION      = 4
+local HEADER_SIZE  = 144
+local ENTRY_SIZE   = 32
 local NS_SIZE      = 16
+local DECK_SIZE    = 24
 
 local cdef_ok = pcall(ffi.cdef, [[
 typedef struct {
@@ -40,7 +54,27 @@ typedef struct {
     uint64_t off_ns;        /* namespace 表 */
     uint32_t nns;
     uint32_t _pad;
+    uint64_t off_decks;     /* 词表（deck）表：967 份词表各自的收录清单 */
+    uint64_t off_deck_words;/* deck 词 id 段（delta-varint） */
+    uint64_t deck_words_size;
+    uint32_t ndeck;
+    uint32_t _pad2;
+    uint64_t off_nscombo;   /* 科目掩码唯一组合表（v4） */
+    uint32_t ncombo;
+    uint32_t _pad3;
+    uint8_t  _reserved[16];
 } rv_header_t;
+
+/* 一份源词表（deck）：名字 + 收录词数/行数 + 自己在 id 段里的切片 */
+typedef struct {
+    uint32_t name_off;
+    uint16_t name_len;
+    uint16_t nsbit;         /* 所属科目位（ns 段下标），反导出/分组用 */
+    uint32_t words;
+    uint32_t rows;
+    uint32_t off;
+    uint32_t size;
+} rv_deck_t;
 
 typedef struct {
     uint32_t name_off;      /* 池内偏移 */
@@ -51,19 +85,18 @@ typedef struct {
 } rv_ns_t;
 
 typedef struct {
-    uint64_t ns_mask;       /* 收录该词的科目位掩码；0 = 未记录 */
     uint32_t word_off;
+    uint32_t def_off;
+    uint32_t phon_off;
+    uint32_t pos_off;
+    uint32_t def_len;
     uint16_t word_len;
     uint16_t votes;
-    uint32_t def_off;
-    uint32_t def_len;
-    uint32_t phon_off;
     uint16_t phon_len;
     uint16_t forms;
-    uint32_t pos_off;
     uint16_t pos_len;
-    uint16_t _pad;
-} rv_entry_t;
+    uint16_t nsidx;         /* 科目掩码 ⇒ 组合表下标（v4）；0 = 无科目 */
+} rv_entry_t;               /* 32 B：8 个词一条 cache line */
 
 void *mmap(void *addr, size_t length, int prot, int flags, int fd, long offset);
 int   munmap(void *addr, size_t length);
@@ -204,6 +237,7 @@ function M.open(path)
         _keep      = keep,                  -- 保命，防止 Lua 串被 GC
         nns        = h.nns,
         entries    = ffi.cast("rv_entry_t *", base + h.off_entries),
+        nscombo    = ffi.cast("uint64_t *",   base + h.off_nscombo),
         buckets    = ffi.cast("uint32_t *",   base + h.off_buckets),
         pool       = ffi.cast("const char *", base + h.off_strings),
     }
@@ -221,6 +255,28 @@ function M.open(path)
             }
             deck._nsbit[name] = i + 1
             deck._nslast = bit.bor(deck._nslast, 2 ^ n.bit) or 0
+        end
+    end
+
+    -- deck 段（v3）：每份源词表的收录清单。打开时不解析 varint，
+    -- 首次访问某份词表才解码那一段（惰性，全库只有被问到的才付代价）。
+    deck.decks, deck._deckbit, deck.ndeck = {}, {}, h.ndeck
+    deck._dw, deck._dwcap = nil, tonumber(h.deck_words_size) or 0
+    if h.ndeck > 0 and h.off_decks > 0 then
+        deck._dw = base + h.off_deck_words
+        local darr = ffi.cast("rv_deck_t *", base + h.off_decks)
+        for i = 0, h.ndeck - 1 do
+            local d = darr + i
+            local name = str_at(deck.pool, d.name_off, d.name_len)
+            deck.decks[i + 1] = {
+                name  = name,
+                nsbit = d.nsbit,      -- 所属科目位（反导出/分组用）
+                words = d.words,      -- 该表收录的唯一词数
+                rows  = d.rows,       -- 该表原始行数
+                off   = d.off,        -- id 段内偏移
+                size  = d.size,       -- 该表 varint 字节数
+            }
+            deck._deckbit[name] = i + 1
         end
     end
 
@@ -255,7 +311,7 @@ function M.open(path)
             votes = e.votes,
             forms = e.forms,
         }
-        local m = e.ns_mask
+        local m = tonumber(self.nscombo[e.nsidx])
         t.ns_mask = m
         t.ns = self:ns_names(m)
         return t
@@ -295,17 +351,123 @@ function M.open(path)
         return out
     end
 
+    -- ---------------------------------------------------- 词表（deck）归属
+
+    -- 一份源词表的 id 列表 = 升序 delta-varint，首次访问解码后缓存在 d._ids。
+    function deck:_deck_ids(i)
+        local d = self.decks[i]
+        if not d then return nil, 0 end
+        if d._ids then return d._ids, d._n end
+        if not self._dw then return nil, 0 end
+        local p    = self._dw + d.off
+        local pend = p + d.size
+        local n    = d.words
+        local ids  = ffi.new("uint32_t[?]", n > 0 and n or 1)
+        local prev, k = 0, 0
+        while p < pend and k < n do
+            local v, shift = 0, 0
+            repeat
+                local b = p[0]
+                p = p + 1
+                v = v + bit.lshift(bit.band(b, 0x7F), shift)
+                shift = shift + 7
+            until bit.band(b, 0x80) == 0
+            prev = prev + v
+            ids[k] = prev
+            k = k + 1
+        end
+        d._ids, d._n = ids, k
+        return ids, k
+    end
+
+    -- id 是 1 基（与 bucket 值同义），entry 下标是 id-1
+    local function ids_has(ids, n, id)
+        local lo, hi = 0, n - 1
+        while lo <= hi do
+            local mid = bit.rshift(lo + hi, 1)
+            local v = ids[mid]
+            if v == id then return true end
+            if v < id then lo = mid + 1 else hi = mid - 1 end
+        end
+        return false
+    end
+
+    -- 某份词表收录的词（字母序）；limit 只取前 N 个，n 返回全部词数
+    function deck:deck_words(i, limit)
+        local ids, n = self:_deck_ids(i)
+        if not ids then return nil, 0 end
+        local lim, out = n, {}
+        if limit and limit < lim then lim = limit end
+        local entries, pool = self.entries, self.pool
+        for k = 0, lim - 1 do
+            local e = entries + (ids[k] - 1)
+            out[k + 1] = str_at(pool, e.word_off, e.word_len)
+        end
+        return out, n
+    end
+
+    function deck:deck_index(name)
+        return self._deckbit[name]
+    end
+
+    -- 一个词被哪几份词表收录（二分每份表的 id 列表；967 张表 ≈ 0.2 ms）
+    function deck:decks_of(word)
+        local w = norm.norm_word(word)
+        if not w then return {} end
+        local id, e = self:_find(w)
+        local out = {}
+        if not e then
+            -- 词形折叠兜底，与 lookup 一致
+            for _, cand in ipairs(norm.lemma_candidates(w)) do
+                local id2, e2 = self:_find(cand)
+                if e2 then id, e = id2, e2 break end
+            end
+        end
+        if not e then return out end
+        id = id + 1                      -- entry 下标 → 1 基 id
+        for i = 1, #self.decks do
+            local ids, n = self:_deck_ids(i)
+            if ids and ids_has(ids, n, id) then out[#out + 1] = self.decks[i].name end
+        end
+        return out
+    end
+
     -- 掩码匹配：词条 mask=0（老库/无 ns 信息）视为「永远通过」，避免静默丢词
-    local function ns_ok(emask, want)
+    -- 科目的实际位掩码在组合表里，entry 只存 16 位下标
+local function emask(d, e)
+    if e == nil then return 0 end
+    return tonumber(d.nscombo[e.nsidx])
+end
+
+local function ns_ok(emask, want)
         return want == nil or emask == 0 or bit.band(emask, want) ~= 0
+    end
+
+    -- o.deck：只认某一份源词表（名字或下标），语义同 o.ns
+    local function deck_want(self, o)
+        if not o or o.deck == nil then return nil end
+        local i = o.deck
+        if type(i) == "string" then i = self._deckbit[i] end
+        if not i or not self.decks[i] then return false end   -- 不认识 → 必空
+        return i
+    end
+
+    function deck:_in_deck(di, idx)
+        if di == nil then return true end
+        if di == false then return false end
+        local ids, n = self:_deck_ids(di)
+        return ids ~= nil and ids_has(ids, n, idx + 1)
     end
 
     function deck:get(word, o)
         local w = norm.norm_word(word)
         if not w then return nil end
         local want = self:ns_mask(o and o.ns)
-        local _, e = self:_find(w)
-        if e and ns_ok(e.ns_mask, want) then return self:_entry_table(e) end
+        local di = deck_want(self, o)
+        local idx, e = self:_find(w)
+        if e and ns_ok(emask(self, e), want) and self:_in_deck(di, idx) then
+            return self:_entry_table(e)
+        end
         return nil
     end
 
@@ -318,11 +480,16 @@ function M.open(path)
         local w = norm.norm_word(word)
         if not w then return nil end
         local want = self:ns_mask(o and o.ns)
-        local _, e = self:_find(w)
-        if e and ns_ok(e.ns_mask, want) then return self:_entry_table(e), w end
+        local di = deck_want(self, o)
+        local idx, e = self:_find(w)
+        if e and ns_ok(emask(self, e), want) and self:_in_deck(di, idx) then
+            return self:_entry_table(e), w
+        end
         for _, cand in ipairs(norm.lemma_candidates(w)) do
-            local _, e2 = self:_find(cand)
-            if e2 and ns_ok(e2.ns_mask, want) then return self:_entry_table(e2), cand end
+            local idx2, e2 = self:_find(cand)
+            if e2 and ns_ok(emask(self, e2), want) and self:_in_deck(di, idx2) then
+                return self:_entry_table(e2), cand
+            end
         end
         return nil
     end
@@ -394,7 +561,7 @@ function M.open(path)
                     break                   -- 已排序，第一个不匹配即可收工
                 end
                 local exact = (e.word_len == plen)
-                if (mode == "prefix" or exact) and ns_ok(e.ns_mask, want) then
+                if (mode == "prefix" or exact) and ns_ok(emask(self, e), want) then
                     total = total + 1
                     hits[#hits + 1] = {
                         e = self:_entry_table(e),
@@ -458,8 +625,7 @@ function M.open(path)
         if h.off_strings + h.str_size ~= self.bytes then
             bad("字符串池未覆盖到文件末尾")
         end
-        if h.nns > 0 then
-            if h.off_ns + h.nns * NS_SIZE > h.off_strings then
+        if h.nns > 0 then            if h.off_ns + h.nns * NS_SIZE > h.off_strings then
                 bad("namespace 段越界")
             else
                 local nsarr = ffi.cast("rv_ns_t *", self._base + h.off_ns)
@@ -473,6 +639,74 @@ function M.open(path)
                     if seen_bit[n.bit] then bad("ns bit 重复: %d", n.bit) end
                     if seen_name[name] then bad("ns 名重复: %s", name) end
                     seen_bit[n.bit], seen_name[name] = true, true
+                end
+            end
+        end
+
+        -- 科目掩码组合表（v4）：必须紧跟在 ns 段后，且每个 entry 的 nsidx 合法
+        if h.ncombo > 0 then
+            local after = (h.ndeck > 0) and h.off_decks or h.off_strings
+            if h.off_nscombo + h.ncombo * 8 > after then
+                bad("科目组合表越界")
+            else
+                local combos = ffi.cast("uint64_t *", self._base + h.off_nscombo)
+                if tonumber(combos[0]) ~= 0 then bad("科目组合表首项应为空掩码") end
+                local lo, hi, nbad = 0, 0, 0
+                for i = 0, self.nwords - 1 do
+                    local x = self.entries[i].nsidx
+                    if x >= h.ncombo then nbad = nbad + 1
+                    else
+                        local m = tonumber(combos[x])
+                        if m ~= 0 then
+                            hi = hi + 1
+                            if bit.band(m, self._nslast) == 0 then lo = lo + 1 end
+                        end
+                    end
+                end
+                if nbad > 0 then bad("%d 个词条的 nsidx 越界", nbad) end
+                if lo > 0 then bad("%d 个词条的科目掩码没有任何 ns 位", lo) end
+            end
+        end
+
+        -- deck 段（v3）：切片必须在 id 段内，id 升序且在 [1, nwords]
+        if h.ndeck > 0 then
+            if h.off_decks + h.ndeck * DECK_SIZE > h.off_deck_words then
+                bad("deck 表越界")
+            elseif h.off_deck_words + h.deck_words_size > h.off_strings then
+                bad("deck id 段越界")
+            else
+                local darr = ffi.cast("rv_deck_t *", self._base + h.off_decks)
+                local names = {}
+                for i = 0, h.ndeck - 1 do
+                    local d = darr + i
+                    local name = str_at(self.pool, d.name_off, d.name_len)
+                    if d.name_off + d.name_len > self.str_size then bad("deck 名越界") end
+                    if name == "" then bad("deck 名为空") end
+                    if names[name] then bad("deck 名重复: %s", name) end
+                    names[name] = true
+                    if d.off + d.size > h.deck_words_size then
+                        bad("deck %s 的 id 切片越界", name)
+                    else
+                        local ok2, got = pcall(function()
+                            local ids, n = self:_deck_ids(i + 1)
+                            return n
+                        end)
+                        if not ok2 then
+                            bad("deck %s 解码失败", name)
+                        elseif got ~= d.words then
+                            bad("deck %s 声明 %d 词，解出 %d", name, d.words, tonumber(got))
+                        else
+                            -- 抽样检查：首尾 id 合法
+                            local ids, n = self:_deck_ids(i + 1)
+                            if n > 0 then
+                                if ids[0] < 1 or ids[n - 1] > self.nwords then
+                                    bad("deck %s 的 id 越界", name)
+                                end
+                            end
+                        end
+                    end
+                    self.decks[i + 1]._ids = nil   -- 校验用的解码结果别留在缓存里
+                    self.decks[i + 1]._n = nil
                 end
             end
         end
@@ -514,7 +748,7 @@ function M.open(path)
         local want = self:ns_mask(copt.ns)      -- 只统计「指定科目里收录」的词
         local function known_in(w)
             local _, e = self:_find(w)
-            return e ~= nil and ns_ok(e.ns_mask, want)
+            return e ~= nil and ns_ok(emask(self, e), want)
         end
 
         local total, known, lemma_hits = 0, 0, 0
@@ -595,6 +829,8 @@ function M.open(path)
             rows     = self.rows,
             nns      = #self.ns,
             ns       = self:ns_list(),
+            ndeck    = #self.decks,
+            dw_bytes = self._dwcap,     -- deck id 段字节数
         }
     end
 
@@ -636,5 +872,6 @@ M.VERSION     = VERSION
 M.HEADER_SIZE = HEADER_SIZE
 M.ENTRY_SIZE  = ENTRY_SIZE
 M.NS_SIZE     = NS_SIZE
+M.DECK_SIZE   = DECK_SIZE
 
 return M

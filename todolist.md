@@ -713,3 +713,102 @@ vocab.detach
 覆盖率同口径、`verify()` 自检、magic 不符拒载。
 
 `./tools/test.sh`：unit 30 / vocab 62 / core 7 / agent 18 / smoke 7，全 0 fail。
+
+## 8.14 词库 v3：`.rvd` 兼作权威源（175 MB TSV → 10.5 MB 单文件）
+
+**问题**：967 份 TSV 共 175 MB，但唯一词只有 80,563；`tar.xz` 能压到 10.4 MB
+（重复率 96.1%），说明磁盘上的 175 MB 基本是同一批词重复 26 遍。运行期只读
+`.rvd`（8.3 MB），TSV 纯属"中间产物 + 人工可读备份"，却占着 20 倍空间。
+
+**做法**：把"每份词表收录了哪些词"也编进 `.rvd`（v3 deck 段），让 `.rvd`
+同时是权威源和运行索引：
+
+```text
+[header 144B][entries n×40B][buckets nb×4B][ns nns×16B]
+[decks nd×24B][deck word ids delta-varint][string pool]
+```
+
+- `rv_deck_t{name_off,name_len,nsbit,words,rows,off,size}`：一份源词表一行；
+  名字进同一个字符串池，`nsbit` 记住所属科目（反导出/分组用）。
+- id 列表用 **delta-varint**（字母序 id 的递增差，LEB128）：212 万条收录
+  压到 2.1 MB，平均每条约 1 字节。打开时不解析，首次访问某份词表才解码那一段。
+- 全量：80,563 词 / 967 份 / 2,125,803 条收录 → **10.5 MB**（池 4.3 + deck 2.1）。
+
+**两处重构**（为了不再有第二套合并逻辑）：
+
+1. `vocab.lua`：抽出 `M.merger()`（`deck_for/add/finish`），TSV 载入与
+   `vocab_build --from` 原始词表共用同一份语义（投票取释义、科目掩码、
+   deck 归属）。`M.load(paths,{tsv=true,decks=true})` 也走它。
+2. `vocab_build.lua`：新增 `--from <原始词表根>`（xlsx/xls/txt 直编，跳过
+   175 MB 中间 TSV）、`--export-tsv <目录>`（从 deck 段反导出 TSV，按科目
+   分目录）、`--no-decks`（只要索引不要归属）。坏行只丢该行，并用 remap
+   修正 deck id，不会留下指向空洞的 id。
+
+**验证**：
+
+- 同一科目两条路径逐位一致：高考 47 份 → raw 与 TSV 都是 14,261 词 /
+  154,277 条收录 / 池 956.7~956.8 KB。
+- 全量覆盖率不退化：Algorithms 30–40 页 3,780 词次 **93.41%**、
+  词形 963/1123 = **85.8%**、变形还原 284（v2 为 93.0% / 85.2% / 286）。
+- `--export-tsv` 抽查专四：15 份 / 72,843 行，词/音标/释义/词性齐全。
+- `./tools/test.sh`：unit 30 / **vocab 85**（新增 7 项 deck 断言）/ core 7 /
+  agent 18 / smoke 7，**0 fail**。
+
+**遗留**：`vocab/all` 的 175 MB TSV 仍在原处（未删：不可逆操作留给人决定）。
+`.rvd` 已能完全重建它们，需要腾空间时：
+
+```bash
+tar -cJf ~/vocab-tsv-backup.tar.xz -C ~/.local/share/native-reader/vocab all  # 10.4 MB 备份
+rm -rf ~/.local/share/native-reader/vocab/all                                  # 省 175 MB
+# 需要时还原： luajit tools/vocab_build.lua --export-tsv /tmp/vocab-tsv
+```
+
+## 8.15 词库 v4：科目掩码去重（entry 40 B → 32 B）
+
+**问题**：v2 起每个词条带 8 字节 `u64 ns_mask`（19 个科目的位掩码）。
+8 万词 × 8 B = **629 KB**，但实测只有 **6,209 种不同组合**——因为高度长尾：
+
+```text
+1 科 47,668 词（59.2%）  2 科 9,501   3 科 4,648   4 科 2,946
+5 科 2,043  10 科 858   15 科 1,380   18 科 637   19 科全占 29
+```
+
+即 59% 的词在 8 字节里只表达 1 个比特。
+
+**做法**：唯一组合表 + u16 下标。
+
+```text
+[header 144B][entries n×32B][buckets nb×4B][ns nns×16B]
+[科目组合表 ncombo×8B][decks nd×24B][deck ids][pool]
+```
+
+- `rv_entry_t` 重排为 **32 B**（4×u32 偏移 + def_len + 6×u16），
+  末尾 `uint16_t nsidx` 取代 `uint64_t ns_mask`；32 B 正好 8 个词一条 cache line。
+- header 的 `_reserved[32]` 腾出 `off_nscombo` / `ncombo`，`HEADER_SIZE` 不变。
+- 对外语义**零变化**：`lookup()` 返回的 `entry.ns_mask` 仍是 u64 位掩码
+  （`emask(self, e)` 内部查表）；`ns_names()` / `ns_list()` / ns 过滤全不动。
+- `verify()` 新增：组合表必须紧接 ns 段、首项必须是空掩码、
+  每个 entry 的 `nsidx < ncombo` 且掩码至少一位落在已知 ns 上。
+
+**收益**：掩码 629 KB → 205 KB（组合表 49 KB + 下标 158 KB）+ entry 结构
+本身省 129 KB → 文件 **10.5 MB → 9.9 MB**（-6%，`-from` 全量重建 120.75 s）。
+
+**同步测了一个反向方案（未采纳，记录证据）**：把 deck 段从「正排（每份词表
+存自己的 id 列表）」改成「倒排（每词存所属词表集合）+ 集合去重」：
+
+| 方案 | 体积 | decks_of(w) |
+|---|---|---|
+| 正排（现） | 2,172 KB | 要扫 967 段 |
+| 倒排 + 去重 | **2,213 KB**（更大） | O(1) |
+
+原因：33574 个唯一集合占词的 41.7%，但集合平均含 **61.2 个** deck、id 合计
+2,056,106，去重省下的边被 "词 → 集合" 的 157 KB 索引吃光。**边数（212.6 万）
+才是信息主体**，除非做「词表 ⊂ 词表」的差集编码（要 O(967²) 相似度 + DAG
+解码），否则 deck 段压不动 → 保持正排。
+
+**兼容**：v3 文件留在 `vocab.rvd.v3`（11.0 MB），v2 留 `vocab.rvd.v2`；
+version 不符会静默回落 TSV，不会读坏。
+
+**验证**：`./tools/test.sh` → unit 30 / **vocab 85** / core 7 / agent 18 /
+smoke 7，**0 fail**；`algorithm` → 6 科目 35 份词表、`process` → 17 科目 400 份，
+与 v3 逐项一致；`coverage` 与 `search({ns=...})` 正常。

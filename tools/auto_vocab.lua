@@ -178,6 +178,35 @@ if bin then
               "两后端 coverage 一致 ns=" .. tostring(o.ns or "全库"),
               ("%d/%d vs %d/%d"):format(ca.known, ca.total, cb.known, cb.total))
     end
+
+    -- -------------------------------------------------------- deck 段（v3）
+    -- 每份源词表一行 + 自己的唯一词 id 列表；.rvd 因此可以取代 175 MB 的 TSV
+    check(#bin.decks == tsv.files, "deck: 份数与源词表数一致",
+          ("%d vs %d"):format(#bin.decks, tsv.files))
+    local rowsum, wordsum, bad = 0, 0, nil
+    for i, d in ipairs(bin.decks) do
+        rowsum  = rowsum + (d.rows or 0)
+        wordsum = wordsum + (d.words or 0)
+        if not d.name or d.name == "" or (d.words or 0) < 1 or d.words > bin.size then
+            bad = bad or ("#%d %s %s"):format(i, tostring(d.name), tostring(d.words))
+        end
+    end
+    check(bad == nil, "deck: 每份都有名字且词数合法", bad)
+    check(rowsum == tsv.rows, "deck: 行数合计 == TSV 总行数", ("%d vs %d"):format(rowsum, tsv.rows))
+    check(wordsum >= bin.size, "deck: 收录合计 >= 唯一词数", ("%d vs %d"):format(wordsum, bin.size))
+
+    -- 某份词表的词表能读出来，且与 decks_of 互逆
+    local d1, n1 = bin:deck_words(1)
+    check(d1 ~= nil and n1 == bin.decks[1].words and #d1 == n1, "deck: 首份词表可解码")
+    if d1 and d1[1] then
+        local back = bin:decks_of(d1[1]) or {}
+        local hit = false
+        for _, name in ipairs(back) do
+            if name == bin.decks[1].name then hit = true end
+        end
+        check(hit, "deck: decks_of 与 deck_words 互逆", d1[1])
+        check(bin:has(d1[1]), "deck: 词表里的词都能在库里查到", d1[1])
+    end
     bin:close()
 end
 

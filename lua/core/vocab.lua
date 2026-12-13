@@ -15,6 +15,7 @@
 --   print(("%d 词 / 覆盖 %.1f%%"):format(c.total, c.ratio * 100))
 
 local bit = require("bit")
+local ffi = require("ffi")
 
 local M = {}
 
@@ -73,6 +74,8 @@ local function ns_of(root, file)
     return clean_ns(r:match("([^/]+)$"))
 end
 
+M.clean_ns, M.ns_of = clean_ns, ns_of
+
 -- 收 .tsv（目录递归；排除校验/索引文件），每条带 ns
 local function collect(path, out)
     out = out or {}
@@ -101,6 +104,207 @@ local norm = require("vocab_norm")
 local norm_word       = norm.norm_word
 local lemma_candidates = norm.lemma_candidates
 local tokens          = norm.tokens
+
+
+-- ---------------------------------------------------------------- 合并器
+
+-- 两条来源（TSV 文本 / 原始词表 xlsx-xls-txt）共用同一套语义，
+-- 保证「TSV 后端」与「.rvd 后端」逐位一致（auto_vocab 会比对）：
+--   去重键 = norm_word；释义按「被多少份词表采用」投票取最高；
+--   科目掩码按位累加；每份源词表（deck）记自己的唯一词 id 列表。
+--
+--   local m = M.merger()
+--   local d = m:deck_for("5.考研/考研词汇.xlsx", "考研")
+--   m:add(d, "abandon", "ə'bændən", "v. 放弃", "v.")
+--   local res = m:finish{ decks = true }
+function M.merger()
+    local ns_list, ns_bit = {}, {}
+    local raw = {}                 -- word -> { [def] = {votes,phon,pos}, _ns }
+    local pid_of, npids = {}, 0    -- word -> 临时 id（deck 归属用）
+    local nrows, nfiles = 0, 0
+    local decks, deck_bit = {}, {}
+
+    local function ns_index(name)
+        local i = ns_bit[name]
+        if i then return i end
+        i = #ns_list + 1
+        ns_bit[name] = i
+        ns_list[i] = { name = name, bit = i - 1, rows = 0, words = 0 }
+        return i
+    end
+
+    local m = {}
+
+    -- 一份源词表：名字 = 文件名去扩展名；重名按出现顺序加 #2、#3。
+    -- 两条来源的收集顺序一致（ns + 文件名），所以名字也一致。
+    function m:deck_for(file, nsname)
+        local base = (file:match("([^/]+)$") or "deck"):gsub("%.[^.]+$", "")
+        local name = base
+        if deck_bit[name] then
+            local k = 2
+            repeat name = base .. "#" .. k; k = k + 1 until not deck_bit[name]
+        end
+        local d = {
+            name = name, ns = nsname, nsi = ns_index(nsname),
+            rows = 0, n = 0, cap = 256,
+            ids  = ffi.new("uint32_t[?]", 256), seen = {},
+        }
+        decks[#decks + 1] = d
+        deck_bit[name] = #decks
+        return d
+    end
+
+    -- 撤掉一份读坏的词表（它的词条若已记入 raw 会留在库里，但不会再出现在
+    -- deck 列表里；正常全量导入用不到，只给 --from 的坏文件兜底）
+    function m:drop_deck(d)
+        if not d or not deck_bit[d.name] then return false end
+        for k, v in ipairs(decks) do
+            if v == d then table.remove(decks, k); break end
+        end
+        deck_bit[d.name] = nil
+        return true
+    end
+
+    -- 加一行。坏行（空词/空释义）返回 false，调用方不必自己判。
+    function m:add(d, w, phon, def, pos)
+        w = norm_word(w)
+        if not (w and def and def ~= "") then return false end
+        local e = raw[w]
+        if not e then e = { _ns = 0 }; raw[w] = e end
+        nrows = nrows + 1
+        d.rows = d.rows + 1
+        local nsid = ns_list[d.nsi]
+        nsid.rows = nsid.rows + 1
+
+        local dd = e[def]
+        if dd then
+            dd.votes = dd.votes + 1          -- 同一释义被多份词表采用
+        else
+            e[def] = { votes = 1, phon = phon or "", pos = pos or "" }
+        end
+
+        -- 一个词在同一科目里只算一次（掩码 + 计数）
+        local nmask = 2 ^ (d.nsi - 1)
+        if bit.band(e._ns, nmask) == 0 then
+            e._ns = bit.bor(e._ns, nmask)
+            nsid.words = nsid.words + 1
+        end
+
+        -- 该表收录的唯一词（记临时 id，settle 时换成字母序下标）
+        if not d.seen[w] then
+            d.seen[w] = true
+            local p = pid_of[w]
+            if not p then
+                npids = npids + 1
+                p = npids
+                pid_of[w] = p
+            end
+            if d.n == d.cap then
+                local cap = d.cap * 2
+                local buf = ffi.new("uint32_t[?]", cap)
+                ffi.copy(buf, d.ids, d.n * 4)
+                d.ids, d.cap = buf, cap
+            end
+            d.ids[d.n] = p
+            d.n = d.n + 1
+        end
+        return true
+    end
+
+    -- 结算：每个词取被最多份词表采用的释义；词按字母序编号
+    function m:finish(opts)
+        opts = opts or {}
+        local list, words, n = {}, {}, 0
+        for w, e in pairs(raw) do
+            local best, best_def, best_votes, nforms = nil, nil, 0, 0
+            local mask = e._ns or 0
+            for def, dv in pairs(e) do       -- e 是字符串键的 hash 表，不能用 #e
+                if def ~= "_ns" then
+                    nforms = nforms + 1
+                    if dv.votes > best_votes then
+                        best, best_def, best_votes = dv, def, dv.votes
+                    end
+                end
+            end
+            if best then
+                n = n + 1
+                local rec = {
+                    word  = w,
+                    def   = best_def,
+                    phon  = best.phon,
+                    pos   = best.pos,
+                    votes = best_votes,      -- 有多少份词表收录这个词
+                    forms = nforms,          -- 这个词有几种不同释义写法
+                    ns_mask = mask,          -- 收录这个词的科目位掩码
+                    _pid  = pid_of[w],
+                }
+                list[n] = rec
+                words[w] = rec
+            end
+        end
+        table.sort(list, function(a, b) return a.word < b.word end)
+
+        local idx_of = ffi.new("uint32_t[?]", npids + 1)
+        for k = 1, n do
+            idx_of[list[k]._pid] = k
+            list[k]._pid = nil
+        end
+
+        -- deck 归属：临时 id → 正式 id（字母序下标 + 1），再排序（临时 id 的
+        -- 出现顺序由文件决定，不是字母序）
+        for _, d in ipairs(decks) do
+            if opts.decks then
+                local ids, k = d.ids, d.n
+                local tmp = {}
+                for j = 0, k - 1 do tmp[j + 1] = idx_of[ids[j]] end
+                table.sort(tmp)
+                for j = 1, k do ids[j - 1] = tmp[j] end
+                d.words, d.seen = k, nil
+            else
+                d.ids, d.seen, d.n = nil, nil, nil
+            end
+        end
+        for _, ns in ipairs(ns_list) do ns.mask = 2 ^ ns.bit end
+        raw = nil
+        nfiles = #decks
+
+        return {
+            list = list, words = words, size = n, rows = nrows, files = nfiles,
+            ns = ns_list, _nsbit = ns_bit, decks = decks,
+        }
+    end
+
+    return m
+end
+
+-- clean_ns / ns_of 定义在上方（collect 与 dir_sources 共用）
+
+-- 收原始词表（xlsx/xls/txt），排序规则与 TSV 收集一致
+-- exts: "xlsx|xls|txt"（Lua 模式没有分支语法，这里拆成集合判断）
+function M.dir_sources(root, exts)
+    local want = {}
+    for x in (exts or "xlsx|xls|txt"):gmatch("[^|]+") do want[x:lower()] = true end
+    root = expand(root)
+    local out = {}
+    local p = io.popen(("find '%s' -type f 2>/dev/null"):format(root))
+    if p then
+        for f in p:lines() do
+            local e = f:match("%.([^.]+)$")
+            local base = (f:match("([^/]+)$") or ""):lower()
+            if e and want[e:lower()]
+                and base ~= "index.tsv" and base ~= "check.tsv"
+                and base:sub(1, 1) ~= "." then
+                out[#out + 1] = { file = f, ns = M.ns_of(root, f) }
+            end
+        end
+        p:close()
+    end
+    table.sort(out, function(a, b)
+        if a.ns ~= b.ns then return a.ns < b.ns end
+        return a.file < b.file
+    end)
+    return out
+end
 
 -- ---------------------------------------------------------------- 载入
 
@@ -134,102 +338,32 @@ function M.load(paths, opts)
         return a.file < b.file
     end)
 
-    -- word -> { [def] = { votes = n, phon = "...", pos = "..." } }
-    local raw = {}
-    local nrows, nfiles = 0, 0
-
-    local ns_list, ns_bit, ns_rows, ns_words = {}, {}, {}, {}
-    local function ns_index(name)
-        local i = ns_bit[name]
-        if i then return i end
-        i = #ns_list + 1
-        ns_bit[name] = i
-        ns_list[i] = { name = name, bit = i - 1, rows = 0, words = 0 }
-        ns_rows[name], ns_words[name] = 0, 0
-        return i
-    end
-
+    local m = M.merger()
     for _, ent in ipairs(files) do
-        local f, nsname = ent.file, ent.ns
-        local nsi = ns_index(nsname)
-        local nsid = ns_list[nsi]
-        local nmask = 2 ^ (nsi - 1)
-        local h = io.open(f, "rb")
+        local d = m:deck_for(ent.file, ent.ns)
+        local h = io.open(ent.file, "rb")
         if h then
-            nfiles = nfiles + 1
             for line in h:lines() do
                 if line ~= "" then
                     local w, phon, def, pos =
                         line:match("^([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)$")
-                    if w then
-                        w = norm_word(w)
-                        if w and def and def ~= "" then
-                            nrows = nrows + 1
-                            nsid.rows = nsid.rows + 1
-                            local e = raw[w]
-                            if not e then
-                                e = { _ns = 0 }
-                                raw[w] = e
-                            elseif not e._ns then
-                                e._ns = 0
-                            end
-                            if not e[def] then
-                                e[def] = { votes = 1, phon = phon or "", pos = pos or "" }
-                            else
-                                e[def].votes = e[def].votes + 1
-                            end
-                            -- 一个词在同一科目里只算一次（掩码 + 计数）
-                            if bit.band(e._ns, nmask) == 0 then
-                                e._ns = bit.bor(e._ns, nmask)
-                                nsid.words = nsid.words + 1
-                            end
-                        end
-                    end
+                    if w then m:add(d, w, phon, def, pos) end
                 end
             end
             h:close()
         end
     end
-
-    -- 结算：每个词取被最多份词表采用的释义
-    local words = {}
-    local nwords = 0
-    for w, e in pairs(raw) do
-        local best, best_def, best_votes, nforms = nil, nil, 0, 0
-        local mask = e._ns or 0
-        for def, d in pairs(e) do          -- 注意：e 是字符串键的 hash 表，不能用 #e
-            if def ~= "_ns" then
-                nforms = nforms + 1
-                if d.votes > best_votes then
-                    best, best_def, best_votes = d, def, d.votes
-                end
-            end
-        end
-        if best then
-            words[w] = {
-                word  = w,
-                def   = best_def,
-                phon  = best.phon,
-                pos   = best.pos,
-                votes = best_votes,       -- 有多少份词表收录这个词
-                forms = nforms,           -- 这个词有几种不同释义写法
-                ns_mask = mask,           -- 收录这个词的科目位掩码
-            }
-            nwords = nwords + 1
-        end
-    end
-    raw = nil
-
-    for _, n in ipairs(ns_list) do n.mask = 2 ^ n.bit end
+    local res = m:finish({ decks = opts.decks == true })
 
     local deck = {
-        words   = words,
-        size    = nwords,
-        files   = nfiles,
-        rows    = nrows,
-        sources = files,
-        ns      = ns_list,        -- [{name, bit, mask, words, rows}]
-        _nsbit  = ns_bit,         -- name -> 1 基下标
+        words   = res.words,
+        list    = res.list,
+        size    = res.size,
+        files   = res.files,
+        rows    = res.rows,
+        ns      = res.ns,         -- [{name, bit, mask, words, rows}]
+        decks   = res.decks,      -- 仅在 opts.decks 时给出：[{name, ns, words, rows, ids}]
+        _nsbit  = res._nsbit,
     }
 
     if not opts.quiet then
