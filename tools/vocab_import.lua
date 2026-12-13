@@ -1,4 +1,4 @@
--- tools/vocab_import.lua — 词表导入器 CLI：xlsx / txt → TSV
+-- tools/vocab_import.lua — 词表导入器 CLI：xlsx / xls(BIFF8) / txt → TSV
 --
 -- 词表来源（个人自用，无 LICENSE，禁止打进 dist 发布包）：
 --   https://github.com/lilinji/English
@@ -21,19 +21,9 @@ local write_tsv, err = V.write_tsv, V.err
 -- ---------------------------------------------------------------- 单文件
 
 local function one(input, out, limit)
-    if input:lower():match("%.xls$") then
-        err("%s 是旧版 .xls（BIFF 二进制），本机无 soffice 无法解析。", input)
-        err("请在 Excel/WPS 里另存为 .xlsx 后重试。")
-        return 1
-    end
-
     local items, info
     local ok, e1 = pcall(function()
-        if input:lower():match("%.xlsx$") then
-            items, info = import_xlsx(input, { limit = limit })
-        else
-            items, info = import_txt(input, { limit = limit })
-        end
+        items, info = V.import_file(input, { limit = limit })
     end)
     if not ok then err("导入失败: %s", tostring(e1)); return 1 end
 
@@ -46,10 +36,11 @@ local function one(input, out, limit)
 
     local m = info.mapped or {}
     print(string.format(
-        "OK  %s\n    词条 %d  (合并重复 %d, 跳过 %d)\n    表头 word=%s phon=%s def=%s%s\n    工作表 %s  sharedStrings=%d\n    输出 %s",
+        "OK  %s\n    词条 %d  (合并重复 %d, 跳过 %d)\n    表头 word=%s phon=%s def=%s%s\n    工作表 %s  字符串表=%s\n    输出 %s",
         input, #items, info.dup, info.skipped,
         tostring(m.word), tostring(m.phon), tostring(m.def),
-        m.guessed and " (按内容推断)" or "", info.sheet, info.shared, out))
+        m.guessed and " (按内容推断)" or "",
+        tostring(info.sheet), tostring(info.shared or info.strings or "-"), out))
     return 0
 end
 
@@ -57,7 +48,7 @@ end
 
 -- 递归收集目录下所有 xlsx/txt（保持相对路径）
 local function collect(root)
-    local out, xls = {}, {}
+    local out = {}
     local walk
     walk = function(dir)
         local p = io.popen(string.format("ls -1A '%s' 2>/dev/null", dir))
@@ -69,19 +60,16 @@ local function collect(root)
             if t then t:close() end
             if kind == "d" then
                 if name:sub(1, 1) ~= "." then walk(full) end
-            elseif name:lower():match("%.xlsx$") or name:lower():match("%.txt$") then
+            elseif name:lower():match("%.xlsx$") or name:lower():match("%.xls$")
+                or name:lower():match("%.txt$") then
                 out[#out + 1] = full
-            elseif name:lower():match("%.xls$") then
-                -- 旧版 BIFF，本期不支持：记下来单独报，绝不交给 txt 解析器（会出乱码）
-                xls[#xls + 1] = full
             end
         end
         p:close()
     end
     walk(root)
     table.sort(out)
-    table.sort(xls)
-    return out, xls
+    return out
 end
 
 local function mtime(path)
@@ -98,8 +86,8 @@ end
 local function all(root, out_root, force)
     root = root:gsub("/+$", "")
     out_root = out_root or (default_out_dir() .. "/all")
-    local files, xls = collect(root)
-    if #files == 0 and #xls == 0 then err("%s 下没有 xlsx/txt", root); return 1 end
+    local files = collect(root)
+    if #files == 0 then err("%s 下没有 xlsx/xls/txt", root); return 1 end
 
     local okn, skipn, failn = 0, 0, 0
     local total_words = 0
@@ -123,11 +111,7 @@ local function all(root, out_root, force)
             mkdirp(outdir)
             local items, info
             local ok, e1 = pcall(function()
-                if input:lower():match("%.xlsx$") then
-                    items, info = import_xlsx(input, {})
-                else
-                    items, info = import_txt(input, {})
-                end
+                items, info = V.import_file(input, {})
             end)
             if ok and items and #items > 0 then
                 local wok, werr = pcall(write_tsv, out, items)
@@ -170,11 +154,7 @@ local function all(root, out_root, force)
     end
 
     print(string.format("\n批量完成：共 %d 份，新转 %d，跳过 %d，失败 %d，累计词条 %d",
-        #files + #xls, okn, skipn, failn, total_words))
-    if #xls > 0 then
-        print(string.format("\n旧版 .xls 未转换 %d 份（BIFF 二进制，需另存 .xlsx）：", #xls))
-        for _, f in ipairs(xls) do print("  " .. f:sub(#root + 2)) end
-    end
+        #files, okn, skipn, failn, total_words))
     print("输出根目录: " .. out_root)
     print("索引: " .. out_root .. "/INDEX.tsv")
     if failn > 0 then

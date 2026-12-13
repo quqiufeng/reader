@@ -194,6 +194,46 @@ do
     check(VB.open(bad) == nil, "bin: magic 不符拒载")
 end
 
+-- ------------------------------------------------------------------ .xls（BIFF8）
+-- 本机没有 soffice/xlrd，解析器是自写的（lua/core/xls.lua）：造一个最小
+-- CFB 复合文档 + BIFF8 记录流，端到端验证 SST（压缩串/16 位串）、BOUNDSHEET 定位、
+-- LABELSST 取值，以及 import_xls 走通 rows_to_items。
+do
+    local make_xls = assert(loadfile(ROOT .. "/tools/xls_fixture.lua"))()
+    local xlspath = make_xls(TMP .. "/fixture.xls")
+
+    local sheets, info = require("xls").open(xlspath)
+    check(sheets ~= nil, "xls: CFB+BIFF8 能打开", info)
+    if sheets then
+        check(info.stream == "Workbook", "xls: 找到 Workbook 流", info.stream)
+        check(info.strings == 4, "xls: SST 4 条", info.strings)
+        check(#sheets == 1 and sheets[1].name == "Sheet1", "xls: 表名 Sheet1")
+        local rows = sheets[1].rows
+        check(#rows == 2, "xls: 2 行", #rows)
+        check(rows[1] and rows[1][1] == "abandon", "xls: 压缩串", rows[1] and rows[1][1])
+        check(rows[1] and rows[1][2] == "放弃；抛弃", "xls: 16 位中文串", rows[1] and rows[1][2])
+        check(rows[2] and rows[2][1] == "ability", "xls: 第二行", rows[2] and rows[2][1])
+        check(rows[1] and rows[1][3] == nil, "xls: 列号 1 基且不串列")
+    end
+    check(require("xls").kind(xlspath) == "xls", "xls: 嗅探为 xls")
+
+    -- import_xls 必须与 xlsx 同口径（列 1 基、按词去重、info 字段齐全）
+    local imp = require("vocab_import")
+    local items, meta = imp.import_xls(xlspath, {})
+    check(items and #items == 2, "import_xls 词条数", items and #items)
+    if items then
+        local byword = {}
+        for _, it in ipairs(items) do byword[it.word] = it end
+        check(byword.abandon ~= nil and byword.abandon.def == "放弃；抛弃",
+              "import_xls 释义", byword.abandon and byword.abandon.def)
+        check(byword.ability ~= nil, "import_xls 第二词")
+    end
+    check(meta and meta.rows == 2 and meta.dup == 0, "import_xls meta.rows/dup")
+    check(type(imp.import_file) == "function", "import_file 可用（分发点）")
+    -- 不存在的文件必须报错而不是静默返回空
+    check(not pcall(imp.import_xls, TMP .. "/nope.xls", {}), "import_xls: 坏文件报错")
+end
+
 os.execute("rm -rf '" .. TMP .. "'")
 print(string.format("[vocab] %d ok, %d fail", ok, fail))
 os.exit(fail == 0 and 0 or 1)

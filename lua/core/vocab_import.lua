@@ -298,32 +298,14 @@ end
 
 -- ---------------------------------------------------------------- 主流程
 
-local function import_xlsx(path, opts)
-    local z = open_zip(path)
-    local list = entry_names(z)
-    local names = {}
-    for _, n in ipairs(list) do names[n] = true end
-
-    local shared = load_shared(z, names)
-    local sheet = pick_sheet(read_entry(z, "xl/workbook.xml") or "", names)
-    if not sheet then
-        lib.zip_close(z)
-        error("xlsx 里找不到工作表（可能不是有效 xlsx）")
-    end
-    local xml = read_entry(z, sheet)
-    lib.zip_close(z)
-    if not xml then error("读取工作表失败: " .. sheet) end
-
-    local rows = parse_sheet(xml, shared, opts.limit and opts.limit * 3 or nil)
-    if #rows == 0 then error("工作表为空") end
-
-    -- 表头：第一行能认出就用它，否则整体当数据
+-- 行 → 条目：先认表头，认不出按内容推断（xlsx 与 xls 共用）
+local function rows_to_items(rows, opts)
     local map = match_header(rows[1])
     local start = 2
     if not map then
         map = guess_columns(rows)
         if not map then
-            error("无法定位列：表头既非「单词/释义」也无法按内容推断，请人工确认")
+            return nil, { err = "无法定位列：表头既非「单词/释义」也无法按内容推断，请人工确认" }
         end
         start = 1
         err("警告：表头未识别，按内容推断列 word=%d def=%d phon=%s",
@@ -362,15 +344,74 @@ local function import_xlsx(path, opts)
             skipped = skipped + 1
         end
     end
+    return out, { rows = #rows, mapped = map, dup = dup, skipped = skipped }
+end
 
-    return out, {
-        rows = #rows,
-        sheet = sheet,
-        shared = #shared,
-        mapped = map,
-        dup = dup,
-        skipped = skipped,
-    }
+local function import_xlsx(path, opts)
+    local z = open_zip(path)
+    local list = entry_names(z)
+    local names = {}
+    for _, n in ipairs(list) do names[n] = true end
+
+    local shared = load_shared(z, names)
+    local sheet = pick_sheet(read_entry(z, "xl/workbook.xml") or "", names)
+    if not sheet then
+        lib.zip_close(z)
+        error("xlsx 里找不到工作表（可能不是有效 xlsx）")
+    end
+    local xml = read_entry(z, sheet)
+    lib.zip_close(z)
+    if not xml then error("读取工作表失败: " .. sheet) end
+
+    local rows = parse_sheet(xml, shared, opts.limit and opts.limit * 3 or nil)
+    if #rows == 0 then error("工作表为空") end
+
+    local items, meta = rows_to_items(rows, opts)
+    if not items then error(meta.err) end
+    meta.sheet, meta.shared = sheet, #shared
+    return items, meta
+end
+
+-- 旧版 .xls（BIFF8）：每张非空工作表都过一遍，按词去重合并
+local function import_xls(path, opts)
+    -- 两种 package.path（./lua/?.lua 或 ./lua/core/?.lua）都能找到
+    local ok, xls = pcall(require, "xls")
+    if not ok then ok, xls = pcall(require, "core.xls") end
+    if not ok then error("缺少 lua/core/xls.lua：无法读 .xls") end
+    local sheets, info = xls.open(path)
+    if not sheets then error("读取 .xls 失败：" .. tostring(info)) end
+
+    local out, seen = {}, {}
+    local meta = { rows = 0, dup = 0, skipped = 0, sheets = {} }
+    for _, sh in ipairs(sheets) do
+        if #sh.rows > 0 then
+            local items, m = rows_to_items(sh.rows, opts)
+            if items and #items > 0 then
+                meta.sheets[#meta.sheets + 1] = sh.name
+                meta.rows = meta.rows + m.rows
+                meta.dup = meta.dup + m.dup
+                meta.skipped = meta.skipped + m.skipped
+                meta.mapped = meta.mapped or m.mapped
+                for _, it in ipairs(items) do
+                    local prev = seen[it.key]
+                    if prev then
+                        if not prev.def:find(it.def, 1, true) then
+                            prev.def = prev.def .. "；" .. it.def
+                        end
+                        if prev.phon == "" then prev.phon = it.phon end
+                        meta.dup = meta.dup + 1
+                    else
+                        seen[it.key] = it
+                        out[#out + 1] = it
+                    end
+                end
+            end
+        end
+    end
+    if #out == 0 then error("没有解析出词条（工作表为空或列无法定位）") end
+    meta.sheet = table.concat(meta.sheets, ",")
+    meta.strings = (info and info.strings) or 0
+    return out, meta
 end
 
 -- ---------------------------------------------------------------- 文本编码
@@ -520,12 +561,16 @@ end
 return {
     import_file = function(path, opts)
         opts = opts or {}
-        if path:lower():match("%.xlsx$") then
+        if path:lower():match("%.xls$") then
+            return import_xls(path, opts)
+        elseif path:lower():match("%.xlsx$") then
             return import_xlsx(path, opts)
         end
         return import_txt(path, opts)
     end,
     import_xlsx = import_xlsx,
+    import_xls = import_xls,
+    rows_to_items = rows_to_items,
     import_txt = import_txt,
     write_tsv = write_tsv,
     deck_name = deck_name,
