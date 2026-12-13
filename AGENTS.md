@@ -394,6 +394,10 @@ a:read(count, opts)      a:turn(n, delay)   a:close()
 - 会话语义：一轮过完所有到期词，`again` 回队尾，hard/good/easy 即通过；
   `done` = 队列空且本轮无 again；20 轮护栏防死循环。
 - 只读的 `vocab.due` / `vocab.recall` 用于 Agent 自己排计划；面板只是它的 UI。
+- **日界按本地日历日**：日桶键 = `floor((now + tz_offset) / 86400)`，与
+  `vocab.review.stats.today`（本地午夜起算）口径一致；不要再按 `floor(now/86400)`
+  切桶——东八区会在本地 08:00 翻页，把一个自然日劈成两桶，且上午把「今晚才到期」
+  的词算成逾期。`forecast.overdue` 与 `recall` 必须是同一个数。
 
 ```lua
 local a = assert(require("agent").new())

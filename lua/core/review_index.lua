@@ -8,13 +8,14 @@
 -- 结构（O(1) 改期，O(D) 召回，D = 用到的日期数，通常几十）：
 --
 --   recs[word]     一条记忆：due/ease/lapses/reps/interval/ts/grade/day
---   buckets[day]   日桶：day = floor(due/86400) → { word, ... }
+--   buckets[day]   日桶：day = 到期时刻所属的**本地日历日** → { word, ... }
 --   days[]         活跃日期，升序小数组（二分维护）
 --
 -- 三条关键性质：
---   1. due <= now  ⟺  bucket(due) <= bucket(now)。
---      所以「今天该背的」= days[] 从头扫到 bucket(now) 的连续前缀，
---      不用碰未来的词，也不用全表排序。
+--   1. due <= now  ⟹  bucket(due) <= bucket(now)（反之不成立：同一天里
+--      「今晚才到期」的词也落在今天桶）。所以「今天该背的」= days[] 从头
+--      扫到 bucket(now) 的连续前缀，桶内再用 r.due <= now 精确过滤，
+--      既不用碰未来的词，也不用全表排序。
 --   2. 评分只改一个词的 due：旧桶里那条自然作废（惰性删除，靠
 --      recs[word].day 是否等于桶日期判活），改期 O(1)。
 --   3. 桶内按 worth() 排序：逾期最久 → 忘得最多 → 越生疏（ease 低）越靠前。
@@ -31,7 +32,7 @@ local M = {}
 
 local DAY         = 86400
 local MAGIC       = "RDRREVID"
-local VERSION     = 1
+local VERSION     = 2   -- v2: 日桶按本地日历日切（v1 是 UTC 日，东八区 08:00 翻页）
 local REC_SIZE    = 32
 local DAY_SIZE    = 8
 local HEADER_SIZE = 96
@@ -55,7 +56,7 @@ typedef struct {
 
 /* 一条记忆：单词字节在池里，这里只有偏移长度 + 调度数字 */
 typedef struct {
-    uint32_t day;          /* floor(due / 86400)，桶键 */
+    uint32_t day;          /* 到期日所属本地日历日（墙上时间 / 86400），桶键 */
     uint32_t str_off;      /* 池内偏移 */
     uint16_t str_len;
     uint16_t reps;
@@ -82,8 +83,24 @@ end
 
 local floor = math.floor
 
+-- 本地时区偏移（秒）：now 这一刻的 localtime − UTC。
+-- 日桶必须按**本地日历日**切，否则东八区的桶在本地 08:00 就翻页，
+-- 一个自然日被劈成两个桶（早上背的和上午评的分居两桶），
+-- 「今天已复习」与「今天到期」两种口径也对不上。
+local tz_cache_day, tz_cache_off
+local function tz_offset(now)
+    local d = floor(now / DAY)
+    if tz_cache_day == d then return tz_cache_off end
+    -- 把 now 的 UTC 字段交给 os.time（按本地时区解释）→ 得到 now − 偏移，
+    -- 反过来减就是本地时区偏移（东八区 +28800）；两头都用 "*t" 会恒得 0（踩过）
+    local off = now - os.time(os.date("!*t", now))
+    tz_cache_day, tz_cache_off = d, off
+    return off
+end
+
+-- now 所属的本地日历日（值为「本地墙上时间的 UTC 纪元日」，便于直接 os.date 格式化）
 local function today(now)
-    return floor(now / DAY)
+    return floor((now + tz_offset(now)) / DAY)
 end
 
 -- 升序小数组的二分插入/删除，days 通常只有几十到几百个元素
@@ -337,7 +354,16 @@ function M.forecast(self, opts)
         local d = days[i]
         local n = M.live(self, d)
         if d <= t then
-            overdue = overdue + n
+            -- 今天这一桶里既可能有已到期的，也可能有今晚才到期的：
+            -- 逾期必须逐条比 due，整桶计入会在上午把「下午才背」的词算成逾期
+            if d < t then overdue = overdue + n
+            else
+                local b = self.buckets[d]
+                for j = 1, #(b or {}) do
+                    local r = self.recs[b[j]]
+                    if r and r.day == d and r.due <= now then overdue = overdue + 1 end
+                end
+            end
         else
             rows[#rows + 1] = { day = d, date = os.date("%m-%d", (d + 0.5) * DAY), count = n }
         end
@@ -440,13 +466,10 @@ local function build_buffer(self)
     end)
 
     local pool, poff = {}, 0
-    local day_first = {}
     local nrec = #items
     for i = 1, nrec do
         local r = items[i]
         local w = r.word
-        local d = r.day or 0
-        if not day_first[d] then day_first[d] = i - 1 end   -- 0 基
         pool[#pool + 1] = w
         r._off, r._len = poff, #w
         poff = poff + #w

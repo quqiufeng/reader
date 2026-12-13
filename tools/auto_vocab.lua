@@ -559,6 +559,47 @@ local fc = ix:forecast({ now = T0 + 40 * D })
 check(type(fc) == "table" and type(fc.future) == "table" and fc.overdue >= 1,
       "index: forecast 逾期数 + 未来分段", type(fc) .. "/" .. tostring(fc.overdue))
 
+-- 日桶按本地日历日切：同一自然日的早上 / 深夜同桶，跨日才换桶
+local function local_at(day_off, h, m)
+    local t = os.date("*t", T0 + day_off * D)
+    t.hour, t.min, t.sec = h, m or 0, 0
+    return os.time(t)
+end
+local ix2 = RI.new()
+ix2:add_new("early", local_at(0, 0, 30))
+ix2:add_new("night", local_at(0, 23, 30))
+check(#ix2.days == 1, "index: 同一本地日的词落在一个桶（不再被 08:00 劈开）",
+      table.concat(ix2.days, ","))
+check(ix2.days[1] ~= math.floor(local_at(0, 0, 30) / D),
+      "index: 桶键不是 UTC 日（东八区应 +8h 偏移）", ix2.days[1])
+
+-- 逾期只数「已经到点的」：今天晚上才到期的不算负罪感
+local ix3 = RI.new()
+ix3:add_new("tonight", local_at(0, 21, 0))
+ix3:add_new("morning", local_at(0, 7, 0))
+local fc3 = ix3:forecast({ now = local_at(0, 8, 30) })
+check(fc3.overdue == 1, "index: forecast 逾期只数已到点的词", fc3.overdue)
+check(#ix3:recall({ now = local_at(0, 8, 30) }) == 1,
+      "index: forecast 与 recall 口径一致", #ix3:recall({ now = local_at(0, 8, 30) }))
+check(ix3:forecast({ now = local_at(0, 22, 0) }).overdue == 2,
+      "index: 当天晚些时候到期的也会算逾期")
+
+-- 跨本地日界的改期：早上评 again（10 分钟后再来）当天要能召回
+local ix4 = RI.new()
+ix4:add_new("again", local_at(0, 7, 50))
+ix4:put("again", { word = "again", due = local_at(0, 8, 0), ts = local_at(0, 7, 50),
+                   reps = 0, lapses = 1, interval = 0, ease = 2.3, flags = 1 })
+check(#ix4:recall({ now = local_at(0, 8, 5) }) == 1,
+      "index: 跨越本地早间的 again 词当日仍召回")
+
+-- 未来分段只放真·未来的日子，日期标注跟着本地日历走
+local ix5 = RI.new()
+ix5:add_new("tomorrow", local_at(1, 9, 0))
+local fc5 = ix5:forecast({ now = local_at(0, 8, 30) })
+check(#fc5.future == 1 and fc5.future[1].count == 1, "index: 明天单独一段", #fc5.future)
+check(fc5.future[1].date == os.date("%m-%d", local_at(1, 9, 0)),
+      "index: 未来段日期 = 本地日期", fc5.future[1].date)
+
 -- leech（lapses≥8）可跳过
 ix:put("w2", { word = "w2", reps = 3, interval = 5, ease = 1.3,
                due = T0 + 40 * D, lapses = 9, leech = true })
