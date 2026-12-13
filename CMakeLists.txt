@@ -48,8 +48,13 @@ find_path(ORT_INCLUDE onnxruntime_cxx_api.h
           /data/venv/onnxruntime-linux-x64-gpu-1.20.1/include
           /venv/onnxruntime-linux-x64-gpu-1.26.0/include
           /usr/local/include /usr/include)
+# 路径列表必须和上面的 find_path 对齐：/usr/local/lib 只有 provider 的软链，
+# 真库在 venv 里；漏一处就会缓存到一个悬空软链上（configure 通过、build 找不到规则）。
 find_library(ORT_LIB NAMES onnxruntime libonnxruntime.so.1
-    PATHS "${ORT_ROOT}/lib" /usr/local/lib /usr/lib/x86_64-linux-gnu)
+    PATHS "${ORT_ROOT}/lib"
+          /data/venv/onnxruntime-linux-x64-gpu-1.20.1/lib
+          /venv/onnxruntime-linux-x64-gpu-1.26.0/lib
+          /usr/local/lib /usr/lib/x86_64-linux-gnu)
 if(READER_OCR AND ORT_INCLUDE AND ORT_LIB)
     add_library(reader_ocr SHARED src/shim/ocr_api.cpp src/ocr/ocr.cpp)
     target_compile_definitions(reader_ocr PRIVATE
@@ -58,10 +63,13 @@ if(READER_OCR AND ORT_INCLUDE AND ORT_LIB)
     # Vendored stb headers are noisy; keep the project warning-clean.
     set_source_files_properties(src/ocr/ocr.cpp PROPERTIES COMPILE_OPTIONS "-w")
     target_link_libraries(reader_ocr PRIVATE ${ORT_LIB} m)
+    # 运行期 RPATH 要带上「ORT_LIB 实际所在目录」：/usr/local/lib 未必有
+    # libonnxruntime.so.1（可能只装了 provider 软链），硬编码会 ldd 找不到。
+    get_filename_component(ORT_LIB_DIR "${ORT_LIB}" DIRECTORY)
     set_target_properties(reader_ocr PROPERTIES
         LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}
         OUTPUT_NAME reader_ocr
-        INSTALL_RPATH "$ORIGIN:/usr/local/lib"
+        INSTALL_RPATH "$ORIGIN:${ORT_LIB_DIR}:/usr/local/lib"
         BUILD_WITH_INSTALL_RPATH TRUE)
     message(STATUS "OCR: enabled (CPU) ort=${ORT_LIB} models=${READER_OCR_MODEL_DIR}")
 else()
