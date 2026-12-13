@@ -242,6 +242,8 @@ local bm
 
 local st
 
+local wordbox
+
 local lib
 local remote
 
@@ -500,6 +502,15 @@ st = require("ui.settings").new({
     apply = function() apply_settings() end,
 })
 
+wordbox = require("ui.wordbox").new({
+    v = v, sdl = sdl, ttf = ttf, ren = ren, S = S, ffi = ffi,
+    get_theme = function() return theme end,
+    get_wh = function() return W, H end,
+    get_fonts = function() return f_body, f_title, f_page end,
+    utf8_chars = utf8_chars,
+    show_toast = function(text, secs) v.show_toast(text, secs) end,
+})
+
 lib = require("ui.bookshelf").new({
     v = v, sdl = sdl, ttf = ttf, panel = panel, ffi = ffi, ren = ren, S = S,
     set_color = set_color, library = library, rd = rd,
@@ -533,6 +544,7 @@ settingsctl = require("ui.settings_apply").new({
     save_settings = function() store.save_settings(settings_file, settings) end,
     get_st = function() return st end,
     get_lib = function() return lib end,
+    get_wordbox = function() return wordbox end,
 })
 
 browser = require("ui.browser").new({
@@ -741,6 +753,7 @@ v.ensure_content_size = function() return winmod:ensure_content_size() end
 local function apply_resize(nw, nh) return winmod:apply_resize(nw, nh) end
 
 v.close_panels = function()
+    if wordbox.open then wordbox:close() end
     if toc.open then toc:close() end
     if bm.open then bm:close() end
     if st.open then st:close() end
@@ -771,6 +784,7 @@ local function render_frame()
         library = function() lib:draw() end,
         content = draw_page,
     })
+    if wordbox.open then wordbox:draw() end
     render:draw_preview(ren)
     toast:draw()
 end
@@ -823,6 +837,7 @@ v.take_snapshot = function() return screenshot:take() end
 local input = require("ui.input").new({
     v = v, sdl = sdl, rd = rd, S = S, header = header,
     browser = browser, toc = toc, bm = bm, st = st, lib = lib,
+    wordbox = wordbox,
     get_page = function() return R.page end,
     get_tex_h = function() return v.tex_h end,
     get_is_txt = function() return R.is_txt end,

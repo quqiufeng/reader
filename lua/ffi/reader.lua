@@ -21,6 +21,9 @@ int   rd_save_pages_png(const char *path,
 int   rd_detect_format(const char *path);
 int   rd_link_at(void *handle, int page, float nx, float ny,
                  int *out_page, float *out_x, float *out_y);
+int   rd_word_at(void *handle, int page, float nx, float ny,
+                 char *out_word, int out_cap,
+                 float *out_x0, float *out_y0, float *out_x1, float *out_y1);
 char *rd_toc(void *handle);
 char *rd_page_text(void *handle, int page);
 char *rd_list_dir(const char *path);
@@ -143,6 +146,21 @@ function M.link_at(h, page, nx, ny)
     local rc = lib.rd_link_at(h, page, nx, ny, out, ox, oy)
     if rc ~= 1 then return nil end
     return tonumber(out[0]), tonumber(ox[0]), tonumber(oy[0])
+end
+
+-- 点击查词：归一化坐标 → { word, x0, y0, x1, y1 }（矩形同样是归一化）
+function M.word_at(h, page, nx, ny)
+    local buf = ffi.new("char[256]")
+    local x0 = ffi.new("float[1]")
+    local y0 = ffi.new("float[1]")
+    local x1 = ffi.new("float[1]")
+    local y1 = ffi.new("float[1]")
+    local rc = lib.rd_word_at(h, page, nx, ny, buf, 256, x0, y0, x1, y1)
+    if rc ~= 1 then return nil end
+    local w = ffi.string(buf)
+    if w == "" then return nil end
+    return { word = w, x0 = tonumber(x0[0]), y0 = tonumber(y0[0]),
+             x1 = tonumber(x1[0]), y1 = tonumber(y1[0]) }
 end
 
 function M.render_page(h, page, zoom, bg_r, bg_g, bg_b)

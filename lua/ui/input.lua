@@ -129,6 +129,31 @@ function M:content_click(x, y)
         end
     end
 
+    -- 方案 A：单击正文 = 查词。有文字层的页不再点左/右三分之一翻页
+    -- （翻页交给滚轮 / ←→ 键）；没有文字层的页（扫描件、TXT）保持原行为。
+    local wordbox = ctx.wordbox
+    if wordbox and doc then
+        for _, r in ipairs(v.rects) do
+            if x >= r.x and x < r.x + r.w and
+               y >= r.y and y < r.y + r.h then
+                local nx = (x - r.x) / r.w
+                local ny = (y - r.y) / r.h
+                local hit = ctx.rd.word_at(doc, r.page, nx, ny)
+                if hit and hit.word and hit.word ~= "" then
+                    wordbox:show(hit.word, {
+                        x = r.x + hit.x0 * r.w,
+                        y = r.y + hit.y0 * r.h,
+                        w = (hit.x1 - hit.x0) * r.w,
+                        h = (hit.y1 - hit.y0) * r.h,
+                    })
+                    return
+                end
+                break
+            end
+        end
+    end
+
+    if wordbox and wordbox.open then wordbox:close() end
     if x < W / 3 then
         ctx.turn(-1)
     elseif x > W * 2 / 3 then
@@ -139,6 +164,14 @@ end
 function M:mouse_down(x, y, button, clicks)
     local ctx = self.ctx
     local v, S = ctx.v, ctx.S
+    local wb = ctx.wordbox
+    if wb and wb.open then
+        if wb:inside(x, y) then return end
+        -- 点卡片外面：只关卡片，这次点击不再传给正文
+        --（否则同词再点一次会「关掉又立刻重新打开」，看着像无反应）
+        wb:close()
+        return
+    end
     local browser, toc, bm, st, lib = ctx.browser, ctx.toc, ctx.bm, ctx.st, ctx.lib
     if v.preview then
         if button == 3 then
@@ -307,6 +340,12 @@ function M:key(k, mod)
             ctx.preview_reset()
         end
         return
+    end
+    local wb = ctx.wordbox
+    if wb and wb.open then
+        if k == sdl.SDLK_ESCAPE then wb:close(); return
+        elseif k == sdl.SDLK_C then wb:coverage(); return
+        end
     end
     if k == sdl.SDLK_F10 then v.toggle_max()
     elseif k == sdl.SDLK_F11 then v.toggle_fs()

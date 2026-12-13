@@ -948,6 +948,130 @@ int rd_link_at(void *handle, int page_no, float nx, float ny,
     return found ? 1 : 0;
 }
 
+/* ---------------------------------------------------------------- 点击查词
+ * 把页面归一化坐标 (nx,ny) 处的单词取出来，供桌面端点词查询。
+ * 命中返回 1，并把单词写入 out_word；out_* 是归一化矩形（相对页面 bounds），
+ * Lua 侧可直接用现有的屏幕↔页面换算（与 rd_link_at 同一套）。
+ * 非 ASCII 字符（中日韩）不参与英文词扩张，直接返回该单字。 */
+#define RD_WORD_MAX 256
+
+static int rd_is_word_char(int c)
+{
+    if (c < 128)
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+               (c >= '0' && c <= '9') || c == '\'' || c == '-';
+    return 0;
+}
+
+static int rd_utf8_put(char *dst, int cap, int n, int c)
+{
+    if (c < 0) return n;
+    if (c < 0x80) {
+        if (n + 1 >= cap) return n;
+        dst[n++] = (char)c;
+    } else if (c < 0x800) {
+        if (n + 2 >= cap) return n;
+        dst[n++] = (char)(0xC0 | (c >> 6));
+        dst[n++] = (char)(0x80 | (c & 0x3F));
+    } else if (c < 0x10000) {
+        if (n + 3 >= cap) return n;
+        dst[n++] = (char)(0xE0 | (c >> 12));
+        dst[n++] = (char)(0x80 | ((c >> 6) & 0x3F));
+        dst[n++] = (char)(0x80 | (c & 0x3F));
+    } else {
+        if (n + 4 >= cap) return n;
+        dst[n++] = (char)(0xF0 | (c >> 18));
+        dst[n++] = (char)(0x80 | ((c >> 12) & 0x3F));
+        dst[n++] = (char)(0x80 | ((c >> 6) & 0x3F));
+        dst[n++] = (char)(0x80 | (c & 0x3F));
+    }
+    return n;
+}
+
+int rd_word_at(void *handle, int page_no, float nx, float ny,
+               char *out_word, int out_cap,
+               float *out_x0, float *out_y0, float *out_x1, float *out_y1)
+{
+    rd_doc *h = (rd_doc *)handle;
+    if (!h || !h->doc || !out_word || out_cap < 2) return 0;
+
+    fz_page *page = NULL;
+    fz_stext_page *text = NULL;
+    int cc[RD_WORD_MAX];      /* 行内字符的 unicode */
+    fz_rect cr[RD_WORD_MAX];  /* 行内字符的外接矩形（由 quad 得到） */
+    int found = 0;
+
+    fz_var(page);
+    fz_var(text);
+    fz_var(found);
+
+    out_word[0] = 0;
+
+    fz_try(h->ctx) {
+        page = fz_load_page(h->ctx, h->doc, page_no);
+        fz_rect pb = fz_bound_page(h->ctx, page);
+        float pw = pb.x1 - pb.x0, ph = pb.y1 - pb.y0;
+        if (pw <= 0 || ph <= 0)
+            fz_throw(h->ctx, FZ_ERROR_GENERIC, "empty page bounds");
+
+        float px = pb.x0 + nx * pw;
+        float py = pb.y0 + ny * ph;
+
+        text = fz_new_stext_page_from_page(h->ctx, page, NULL);
+        for (fz_stext_block *b = text->first_block; b && !found; b = b->next) {
+            if (b->type != FZ_STEXT_BLOCK_TEXT) continue;
+            for (fz_stext_line *line = b->u.t.first_line; line && !found;
+                 line = line->next) {
+                int n = 0, hit = -1;
+                for (fz_stext_char *ch = line->first_char; ch; ch = ch->next) {
+                    if (n < RD_WORD_MAX) {
+                        cc[n] = ch->c;
+                        cr[n] = fz_rect_from_quad(ch->quad);
+                        if (hit < 0 &&
+                            px >= cr[n].x0 - 0.5f && px <= cr[n].x1 + 0.5f &&
+                            py >= cr[n].y0 - 0.5f && py <= cr[n].y1 + 0.5f)
+                            hit = n;
+                    }
+                    n++;
+                }
+                if (hit < 0 || hit >= n) continue;
+
+                int lo = hit, hi = hit;
+                if (rd_is_word_char(cc[hit])) {
+                    while (lo > 0 && rd_is_word_char(cc[lo - 1])) lo--;
+                    while (hi + 1 < n && rd_is_word_char(cc[hi + 1])) hi++;
+                }
+                /* 去掉词首尾的连字符/撇号（"well-" / "'tis" 这类排版残留） */
+                while (lo <= hi && (cc[lo] == '-' || cc[lo] == '\'')) lo++;
+                while (hi >= lo && (cc[hi] == '-' || cc[hi] == '\'')) hi--;
+                if (lo > hi) continue;
+
+                int len = 0;
+                fz_rect ub = cr[lo];
+                for (int i = lo; i <= hi; i++) {
+                    len = rd_utf8_put(out_word, out_cap, len, cc[i]);
+                    ub = fz_union_rect(ub, cr[i]);
+                }
+                out_word[len] = 0;
+
+                if (out_x0) *out_x0 = (ub.x0 - pb.x0) / pw;
+                if (out_y0) *out_y0 = (ub.y0 - pb.y0) / ph;
+                if (out_x1) *out_x1 = (ub.x1 - pb.x0) / pw;
+                if (out_y1) *out_y1 = (ub.y1 - pb.y0) / ph;
+                found = 1;
+            }
+        }
+    }
+    fz_catch(h->ctx) {
+        found = 0;
+        out_word[0] = 0;
+    }
+
+    if (text) fz_drop_stext_page(h->ctx, text);
+    if (page) fz_drop_page(h->ctx, page);
+    return found;
+}
+
 char *rd_page_links(void *handle, int page_no)
 {
     rd_doc *h = (rd_doc *)handle;
