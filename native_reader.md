@@ -809,6 +809,21 @@ return M
 | `vocab.search` | `{q, mode?, scope?, ns?, limit?}`，`mode`=prefix/exact/substring/regex/fuzzy，`scope`=word/def/any，返回 `{hits, total}` |
 | `vocab.coverage` | `{text? , page?, ns?, skip_short?, unknown_limit?}`；不给 `text` 就取当前页正文，返回 `{total, known, ratio, percent, unique, unique_known, unknown[], lemma[]}` |
 | `vocab.ns_list` | 可用科目名（19 个一级目录），供 Agent 发现可用 `ns` |
+| `vocab.memo.add` | `{word, book?, page?}` → `{ok, added, has, count}`；已在则 `added=false` 不写盘 |
+| `vocab.memo.remove` | `{word}` → `{ok, removed, has, count}` |
+| `vocab.memo.toggle` | `{word, book?, page?}` → `{ok, has, count}`，加入/移出二合一（UI 按钮走这个） |
+| `vocab.memo.list` | `{limit?, order?, full?, ns?}` → `{ok, count, words[], path}`；`order="asc"` 先来先背；`full=true` 逐词 join 词库补 `phon/pos/def`，返回 `enriched/hit/miss` |
+| `vocab.memo.stats` | `{}` → `{ok, count, path, oldest, newest}` |
+| `vocab.memo.export` | `{format?, path?, order?}` → `{ok, count, path, format, hit, miss}`；md/tsv/json 三选一 |
+| `vocab.memo.has` | `{word}` → `{ok, has}` |
+| `vocab.due` | `{limit?, now?, full?, include_future?, skip_leech?}` → 到期复习队列 `{ok, count, total, counts, today, reviewed, words[]}` |
+| `vocab.review` | `{word, grade, book?, page?}` → 评分一次，`grade` 为 `0..3`/`again|hard|good|easy`；返回 `{ok, interval, ease, due, due_in_days, reps, lapses, leech}` |
+| `vocab.review.stats` | `{}` → `{ok, total, new, learning, review, mature, leech, due, today, reviewed, path}` |
+| `vocab.review.log` | `{word?, limit?}` → 评分流水（倒序） |
+| `vocab.recall` | `{limit?, now?, full?}` → 最值得复习的词（`worth()` 两段式：到期→新词） |
+| `vocab.session` | `{restart?}` → 打开/续一次「直到全部通过」的会话，返回 `{ok, current, progress}` |
+| `app.review` | `{open?, restart?}` → 复习面板（`R` 键同一条路）：开/关/重开会话，返回 `{ok, open, progress, current}` |
+| `app.review_grade` | `{grade}` → 面板内评分（`0..3`/`again\|hard\|good\|easy`），自动进下一词 |
 | `app.state` | 进程/窗口/内存状态 |
 | `app.quit` | 退出 |
 

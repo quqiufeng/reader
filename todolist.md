@@ -630,10 +630,46 @@ vocab.detach
 
 ### P1 · 查词与生词（最小可用）
 
-- [ ] 双击查词浮层（本地词表 + trans 兜底）
-- [ ] 「加入生词」/「不要提示」
-- [ ] `sm2.lua` + 单元测试
-- [ ] `vocab_state.lua` 持久化 + `vocab.due` / `vocab.review`
+- [x] 单击查词浮层（本地词表；`rd_word_at` 取文字层精确命中，方案 A）
+      —— 卡片只显示 单词 / 音标 / 中文释义 / 按钮，**不显示属于哪份词表**
+- [x] 「＋ 加入待记忆」按钮（`A` / `Enter` 同效）；再点移出，按钮状态自解释
+- [x] `vocab_memo.lua` 持久化：append-only TSV（`A`/`D` 两行式），带书名 + 页号
+- [x] **待记列表（复习队列的输入层）**：`vocab.memo.list{full=true}` 带释义、
+      `order="asc"` 先来先背、`vocab.memo.stats` 概况、
+      `vocab.memo.export{format=md|tsv|json}` 导出清单
+- [x] SM-2 变体调度 + 单元测试（`review_index.lua` 日桶索引 + `vocab_review.lua`，
+      `R` 行 append-only 存 reps/lapses/interval/ease/due）
+- [x] `vocab.due` / `vocab.review` / `vocab.review.stats` / `vocab.review.log`
+      （消费待记列表的调度层；四档 again/hard/good/easy）
+- [x] 复习面板（`R` 键）：词 / 音标 / 释义 / 出处页，四档按钮与 `1-4`·`a h g e` 键，
+      `G` 跳回原书页；会话语义「直到全部通过」（again 回队尾，20 轮护栏）
+- [x] `vocab.session` / `vocab.recall` / `app.review` / `app.review_grade` 经 socket
+- [ ] trans 兜底：本地词库没收录的长尾词走翻译
+
+#### P1 踩坑记录
+
+- 卡片压在词下方遮正文 → 改贴词侧边（右优先、左兜底），纵向与词居中。
+- 词库 `def` 本身带词性（`n. 算法`），再加 `pos` 前缀会成 `n  n. 算法` → 判断前缀。
+- 元信息挤一行会被折行从数字中间截断（`25 / 份词表`）→ 每项独立成行。
+  后来干脆整块删掉：用户只要中文意思。
+- 卡片半透明（alpha 248）正文透上来 → 用不透明 `theme.card` + 255。
+- 二次点同词看着"没反应"：关掉又立刻重开 → 点卡片外只关卡片并 `return`。
+- 切主题后卡片不重建：`settingsctl` 的 ctx 表**没有** `wordbox` 字段，
+  `ctx.wordbox` 恒为 nil → 补 `get_wordbox`，并按 `style_changed` 分岔
+  （主题→`refresh()` 重做纹理，字号/行距→`close()` 因为词位已移动）。
+- 待记忆记下空书名和 page=1：`ctx.v` 是视图状态表，没有 `book`/`page`，
+  要用 `get_reader()` 拿 reader 实例 `R`。
+- `core.vocab_memo` 与裸名 `vocab_memo` 会各持一份状态（测试 `set_path` 影响不到
+  另一边）→ `memo_mod()` 先查 `package.loaded` 复用已加载实例。
+- **socket 的 args 是白名单**：`lua/core/automation.lua` 逐字段 `jget`，没列进去的
+  字段静默消失（`"full":true` 就这么没了，接口看着"不生效"）→ 补 `jgetbool`，
+  新增参数必须同时加到白名单，并在 `tools/auto_agent.lua` 留一条 socket 侧断言。
+- **`SDLK_*` 常量缺失 = 按键静默无效**：数字键 `1-4` 和 `R`/`G` 在
+  `lua/ffi/sdl2.lua` 里没有定义，比到的都是 `nil`，四个评分键和开面板的 `R`
+  按下去毫无反应（面板看着"能开"其实是上一次没关）→ 补齐 `SDLK_0..9`、`R/G/H/...`，
+  并加循环生成数字键；新增快捷键先确认常量存在。
+- **回归测试自污染**：`app.review` 断言先塞一个词再查会话，但上一轮已把该词评成
+  good（明天才到期），第二次跑会话就是空的 → 每次运行用带时间戳的新词。
 
 ### P2 · 三处触点
 

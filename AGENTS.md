@@ -298,6 +298,17 @@ a:close()
 | `vocab.search` | `{q, mode, scope, ns, limit}`，mode=prefix/exact/substring/regex/fuzzy |
 | `vocab.coverage` | `{text?, page?}` → `{total, known, ratio, percent, unique, unknown[]}`；不给 text 取当前页 |
 | `vocab.ns_list` | 可用科目名，供 Agent 发现 `ns` |
+| `vocab.memo.add` | `{word, book?, page?}` → `{ok, added, has, count}`；重复加入幂等（`added=false`） |
+| `vocab.memo.remove` | `{word}` → `{ok, removed, has, count}` |
+| `vocab.memo.toggle` | `{word, book?, page?}` → `{ok, has, count}`，加入/移出二合一 |
+| `vocab.memo.list` | `{limit?, order?, full?, ns?}` → `{ok, count, words[], path}`；默认最近在前，`order="asc"` 先来先背，`full=true` 逐词 join 词库补 `phon/pos/def/forms/ns`（`enriched/hit/miss` 报告补到几个） |
+| `vocab.memo.stats` | `{}` → `{ok, count, path, oldest, newest}`，页脚/复习队列摘要用 |
+| `vocab.memo.export` | `{format?="md"\|"tsv"\|"json", path?, order?}` → `{ok, count, path, format, hit, miss}`；默认落 `$HOME/待记单词_<日期>.md` |
+| `vocab.memo.has` | `{word}` → `{ok, has}` |
+| `vocab.due` | `{limit?, now?, full?, include_future?, skip_leech?, ns?}` → `{ok, count, total, counts{new,learning,mature,leech,due,future}, today, reviewed, words[]}`；**到期复习队列**，逾期最久在前，新词按加入时间；`full` 默认 true 逐词补 `phon/pos/def` |
+| `vocab.review` | `{word, grade, book?, page?, ts?}` → `{ok, word, added, grade, grade_name, reps, lapses, interval, ease, due, due_in_days, next_in, leech}`；grade=`0..3` / `again|hard|good|easy` / `忘记|模糊|认识|简单`；词不在待记里自动加入 |
+| `vocab.review.stats` | `{}` → `{ok, total, new, learning, review, mature, leech, due, today, reviewed, path}`，复习入口/页脚摘要用 |
+| `vocab.review.log` | `{word?, limit?}` → `{ok, count, records[{word, ts, grade, grade_name}]}`，评分流水倒序 |
 | `app.maximize/fullscreen/dual/eye` | 视图切换 |
 | `app.quit` | 退出 |
 
@@ -327,6 +338,73 @@ a:read(count, opts)      a:turn(n, delay)   a:close()
   文本优先取内嵌文本层，扫描页（无文字层且 `ffi/ocr` 可用）自动回落到 OCR。
   UI 上对应顶栏「文字」按钮（`click text`）。
 - `app.capture` 仍保留，用于 UI 验收/调试；内容页给 Agent 用 `snapshot`。
+
+### 10.4.1 桌面查词卡片（P1）
+
+正文单击英文词 → 浮出卡片：**单词 / 音标 / 中文释义 / 「＋ 加入待记忆」按钮**。
+不显示「属于哪份词表」（想知道词汇量用 `C` 看覆盖率）。卡片优先贴词的右侧，
+放不下转左侧，纵向与词居中；同词再点或 `Esc` 关闭。
+
+- 点按钮或按 `A` / `Enter` → 加入待记忆，按钮变「√ 已在待记忆（点此移除）」，再点移除。
+- `C` → toast 显示本页覆盖率（本页 N 词、认识 K、比例）。
+- 待记忆落在 `$READER_MEMO_FILE` 或 `~/.local/share/native-reader/vocab/memo.tsv`，
+  append-only TSV（`A/D` 两行式），与只读的 `vocab.rvd` 解耦：
+  `A<TAB>word<TAB>ts<TAB>book<TAB>page`，移除写 `D<TAB>word<TAB>ts<TAB>-<TAB>-`。
+  每条记录都带书名与页号（1 基），供后续复习队列跳回原文。
+- 命令行：`reader-agent vocab-memo [limit] [full]` / `vocab-memo-add <word>` /
+  `vocab-memo-remove <word>` / `vocab-memo-toggle <word>` /
+  `vocab-memo-stats` / `vocab-memo-export [path] [md|tsv|json]`。
+
+**待记列表 = 复习队列的输入**：`vocab.memo.list{full=true}` 就是「该背什么」的
+权威数据源（词 / 音标 / 词性 / 释义 / 出处页码），`order="asc"` 先来先背，
+`vocab.memo.export` 落到手机或别的背单词软件。
+
+### 10.4.2 记忆调度（SM-2 变体）
+
+`vocab.memo` 回答「背哪些词」，`vocab.review` 回答「今天背哪几个」。
+
+- **两层存储、互不覆盖**：`memo.tsv`（`A`/`D` 两行式，只有词+出处）与
+  `review.tsv`（`R` 行，只存调度结果）都 append-only，改算法不用重写生词本。
+- **`review.tsv` 一行一个状态**：
+  `R<TAB>word<TAB>ts<TAB>grade<TAB>reps<TAB>lapses<TAB>interval<TAB>ease<TAB>due`，
+  后行覆盖前行 → O(1) 恢复、崩溃只丢最后一行。
+- **四档评分**：`again`(0) / `hard`(1) / `good`(2) / `easy`(3)。
+  - again：reps 归零、lapses+1、ease−0.20、**10 分钟后**再来（当天会重新进队列）；
+  - hard：间隔 ×1.2、ease−0.15；
+  - good：1 → 6 → interval×ease（SM-2 原式）；
+  - easy：新词 4 天，否则 interval×ease×1.3、ease+0.15。
+- **护栏**：ease 夹在 [1.3, 2.8]；间隔 ≤730 天；1/6 天台阶不抖动，
+  一周以上才 ±5% 稳定抖动（按词哈希，可复现），避免同一天挤爆；
+  lapses ≥8 → `leech`（顽固词，可 `skip_leech` 跳过）。
+- **队列排序**：到期词按 due 升序（逾期最久在前），新词按加入时间；
+  `include_future=true` 可预览未到期的。
+- 命令行：`reader-agent vocab-due [limit] [plain|future|no-leech]` /
+  `vocab-review <word> <again|hard|good|easy|0..3>` /
+  `vocab-review-stats` / `vocab-review-log [word] [limit]`。
+
+### 10.4.3 复习面板与会话（R 键）
+
+`R` 打开复习面板（也可 `app.review {open=true}`），一次只出一个词：
+
+- 卡片内容：**单词 / 音标 / 词性+中文释义 / 出处（书名·页号）**，
+  上一词的评分结果与到期预告做一行灰字提示（「认识 · 明天 · algorithm」），
+  顶部进度 `复习 1/4 · 剩 2`。
+- 四档评分：键 `1 2 3 4` 或 `a h g e`，也可直接**点按钮**；空格 = 跳过（不计分）。
+- `G` 跳回该词原书页并关面板（`reader.goto` 同一个落点），`Esc` 关面板。
+- 会话语义：一轮过完所有到期词，`again` 回队尾，hard/good/easy 即通过；
+  `done` = 队列空且本轮无 again；20 轮护栏防死循环。
+- 只读的 `vocab.due` / `vocab.recall` 用于 Agent 自己排计划；面板只是它的 UI。
+
+```lua
+local a = assert(require("agent").new())
+a:call("app.review", {restart=true})            -- 开会话 → {ok, open, progress}
+local r = a:call("app.review", {})               -- 当前词 + 进度
+a:call("app.review_grade", {grade="good"})       -- 评分 → 自动进下一词
+a:call("app.review", {open=false})               -- 关面板
+```
+
+> 键位依赖 `lua/ffi/sdl2.lua` 的 `SDLK_*` 常量；缺常量时按键**静默无效**
+> （数字键与 `R`/`G` 曾因此失效），新增快捷键先确认常量存在。
 
 ### 10.5 原始协议
 
