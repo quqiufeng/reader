@@ -26,6 +26,13 @@ done
 rm -rf "$APP"
 mkdir -p "$APP" "$PREFIX/bin" "$PREFIX/share/applications"
 cp -r "$DIST/." "$APP/"
+
+# 词库（可选）：dist 自带就已有；从仓库安装时从 vocab-data 补一份，
+# 这样 $PREFIX 不是 ~/.local 时也能靠 <app>/vocab/vocab.rvd 命中（vocab.lua:SELF_RVD）。
+if [ ! -f "$APP/vocab/vocab.rvd" ] && [ -f "$ROOT/vocab-data/vocab.rvd" ]; then
+    mkdir -p "$APP/vocab"
+    cp "$ROOT/vocab-data/vocab.rvd" "$APP/vocab/vocab.rvd"
+fi
 for f in settings.lua state.lua window.lua; do
     [ -f "$BK/$f" ] && cp "$BK/$f" "$APP/$f"
 done

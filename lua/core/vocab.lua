@@ -20,7 +20,12 @@ local ffi = require("ffi")
 local M = {}
 
 local HOME = os.getenv("HOME") or ""
+-- 模块自身位置：仓库 <repo>/lua/core/vocab.lua 或安装目录 <app>/lua/core/vocab.lua
+local SELF_BASE = (debug.getinfo(1, "S").source or ""):gsub("^@", "")
+    :match("^(.*)/lua/core/[^/]+$")
 local DEFAULT_RVD  = HOME .. "/.local/share/native-reader/vocab/vocab.rvd"
+-- 安装目录自带词库（install.sh / package.sh 把 vocab.rvd 放进 <app>/vocab/）
+local SELF_RVD = SELF_BASE and (SELF_BASE .. "/vocab/vocab.rvd") or nil
 
 -- TSV 词表根目录：$READER_VOCAB_ROOT > 仓库内 vocab-data/tsv > 数据目录旧位。
 -- 仓库布局把 175 MB 中间产物放在 vocab-data/tsv/（见 tools/vocab_covers.lua），
@@ -69,7 +74,10 @@ local function find_rvd(paths)
             return p .. "/vocab.rvd"
         end
     end
-    if paths == nil and exists(DEFAULT_RVD) then return DEFAULT_RVD end
+    if paths == nil then
+        if SELF_RVD and exists(SELF_RVD) then return SELF_RVD end
+        if exists(DEFAULT_RVD) then return DEFAULT_RVD end
+    end
     return nil
 end
 
@@ -100,7 +108,7 @@ local function collect(path, out)
     path = expand(path)
     local function add(f)
         local base = f:match("([^/]+)$") or ""
-        if base ~= "INDEX.tsv" and base ~= "CHECK.tsv" then
+        if base ~= "INDEX.tsv" and base ~= "CHECK.tsv" and exists(f) then
             out[#out + 1] = { file = f, ns = ns_of(path, f) }
         end
     end
@@ -350,6 +358,9 @@ function M.load(paths, opts)
 
     local files = {}
     for _, p in ipairs(paths) do collect(p, files) end
+    if #files == 0 then
+        return nil, "no vocab data under " .. table.concat(paths, ":")
+    end
     -- 按 ns 名排序：bit 归属确定，两次构建出的 .rvd 逐字节可比
     table.sort(files, function(a, b)
         if a.ns ~= b.ns then return a.ns < b.ns end
@@ -385,7 +396,7 @@ function M.load(paths, opts)
     }
 
     if not opts.quiet then
-        print(("[vocab] %d 份词表 / %d 行 → %d 词"):format(nfiles, nrows, nwords))
+        print(("[vocab] %d 份词表 / %d 行 → %d 词"):format(res.files, res.rows, res.size))
     end
 
     -- ---------------------------------------------------- 查词

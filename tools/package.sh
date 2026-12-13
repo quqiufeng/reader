@@ -31,6 +31,12 @@ if [ -f "$BUILD/libreader_ocr.so" ] && [ -d "$OCR_MODELS" ]; then
     cp "$OCR_MODELS"/*.onnx "$OCR_MODELS"/*.txt "$DIST/assets/models/ocr/"
 fi
 cp "$ROOT/testdata/sample.txt" "$DIST/testdata/"
+
+# 词库为可选组件：有就带上，安装后自成一体（<app>/vocab/vocab.rvd，mmap 打开）
+if [ -f "$ROOT/vocab-data/vocab.rvd" ]; then
+    mkdir -p "$DIST/vocab"
+    cp "$ROOT/vocab-data/vocab.rvd" "$DIST/vocab/"
+fi
 cp -r "$ROOT/automation" "$DIST/automation"
 cp "$ROOT/tools/run.sh" "$DIST/run.sh"
 cp "$ROOT/tools/launch.sh" "$DIST/launch.sh"
