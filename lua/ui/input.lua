@@ -166,12 +166,18 @@ function M:mouse_down(x, y, button, clicks)
     local v, S = ctx.v, ctx.S
     local wb = ctx.wordbox
     if wb and wb.open then
+        if wb:hit_button(x, y) then
+            if button == 1 then wb:toggle_memo() end
+            return
+        end
         if wb:inside(x, y) then return end
         -- 点卡片外面：只关卡片，这次点击不再传给正文
         --（否则同词再点一次会「关掉又立刻重新打开」，看着像无反应）
         wb:close()
         return
     end
+    local rev = ctx.rev
+    if rev and rev.open then rev:mouse_down(x, y, button); return end
     local browser, toc, bm, st, lib = ctx.browser, ctx.toc, ctx.bm, ctx.st, ctx.lib
     if v.preview then
         if button == 3 then
@@ -345,8 +351,13 @@ function M:key(k, mod)
     if wb and wb.open then
         if k == sdl.SDLK_ESCAPE then wb:close(); return
         elseif k == sdl.SDLK_C then wb:coverage(); return
+        elseif k == sdl.SDLK_A or k == sdl.SDLK_RETURN
+            or k == sdl.SDLK_KP_ENTER then wb:toggle_memo(); return
         end
     end
+    local rev = ctx.rev
+    if rev and rev.open then rev:key(k); return end
+
     if k == sdl.SDLK_F10 then v.toggle_max()
     elseif k == sdl.SDLK_F11 then v.toggle_fs()
     elseif ctx.browser.open then ctx.browser:key(k)
@@ -427,6 +438,7 @@ function M:key_content(k, mod)
     elseif k == sdl.SDLK_S then ctx.st:show()
     elseif k == sdl.SDLK_A then ctx.bm:add_and_refresh(nil)
     elseif k == sdl.SDLK_F12 then ctx.take_snapshot()
+    elseif k == sdl.SDLK_R then if ctx.rev then ctx.rev:show(false) end
     end
 end
 

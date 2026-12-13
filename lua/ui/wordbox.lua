@@ -1,7 +1,8 @@
 -- 查词浮层（P1）：点击正文里的词 → 浮出一张小卡片。
 --
--- 卡片只显示词库能给的东西：单词 / 音标 / 词性 + 释义 / 所属科目 / 出现在
--- 多少份词表里。不做输入框、不做翻页，Esc 或点卡片外面关闭。
+-- 卡片显示：单词 / 音标 / 中文释义 /（变形命中提示）/ 「加入待记忆」按钮。
+-- 不显示"属于哪份词表"——用户只看中文意思；想知道词汇量有 C 键覆盖率。
+-- 不做输入框、不做翻页，Esc 或点卡片外面关闭。
 -- 词库按需 mmap（core.vocab_api 里 getd() 的懒挂载），第一次查词才付代价。
 local ffi = require("ffi")
 local txt = require("ui.txt")
@@ -41,6 +42,7 @@ end
 function M:close()
     self:destroy()
     self.open = false
+    self.btn = nil
     self.res, self.word, self.anchor = nil, nil, nil
     if self.ctx.v then self.ctx.v.dirty = true end
 end
@@ -95,20 +97,20 @@ function M:build()
         add("词库里没有这个词", f_body, theme.muted, 5)
     end
 
-    -- 元信息每项独立成行：混在一行里会被折行从数字中间截断
-    local meta = {}
-    if r.ns and #r.ns > 0 then meta[#meta + 1] = table.concat(r.ns, " · ") end
-    if r.votes and r.votes > 1 then meta[#meta + 1] = string.format("%d 份词表收录", r.votes) end
-    if r.direct == false then meta[#meta + 1] = "词形变化命中（原形 " .. (r.word or "") .. "）" end
-    local first_meta = true
-    for _, item in ipairs(meta) do
-        for _, ln in ipairs(wrap(item, inner, ctx, f_page)) do
-            add(ln, f_page, theme.muted, first_meta and 5 or 0)
-            first_meta = false
-        end
+    -- 变形命中提示（abandoned → abandon）：一行，不算"词表信息"
+    if r.direct == false and r.found ~= false then
+        add("原形 " .. (r.word or ""), f_page, theme.muted, 4)
     end
 
-    add("Esc 关闭 · C 本页覆盖率", f_page, theme.muted, 6)
+    -- 待记忆按钮：卡片上唯一可点的东西，状态决定文案（加入 / 已在）
+    local in_memo = self:in_memo()
+    local btn = in_memo and "√ 已在待记忆（点此移除）" or "＋ 加入待记忆"
+    local btex, bw, bh = v.make_text(btn, f_body, in_memo and theme.muted or theme.ink)
+    if btex then
+        lines[#lines + 1] = { tex = btex, w = bw, h = bh, gap = 8, btn = true }
+    end
+
+    add("Esc 关闭 · A 待记忆 · C 本页覆盖率", f_page, theme.muted, 6)
 
     self.lines, self.w = lines, cw
     local h = pad * 2
@@ -133,6 +135,19 @@ function M:build()
     if y + h > H - margin then y = H - margin - h end
     if y < margin then y = margin end
     self.x, self.y = math.floor(x), math.floor(y)
+
+    -- 按钮命中区：按 draw 的同一套 y 累加算出来，四周各放宽 pad/2 好点
+    local ty = self.y + pad
+    for _, t in ipairs(lines) do
+        ty = ty + t.gap
+        if t.btn then
+            local e = math.floor(px(6, s))
+            self.btn = { x = self.x + pad - e, y = ty - e,
+                         w = math.max(t.w, self.w - pad * 2) + e * 2, h = t.h + e * 2 }
+            break
+        end
+        ty = ty + t.h
+    end
 end
 
 -- 查词：word 来自 rd_word_at，anchor 是该词的屏幕矩形（x/y/w/h，含 ui_scale）
@@ -170,6 +185,17 @@ function M:draw()
     sdl.render_draw_rect(ren, box)
 
     local pad = px(14, s)
+    -- 按钮先铺一层底纹，鼠标在卡片上时更明显
+    if self.btn then
+        local br = ffi.new("SDL_Rect")
+        local e = math.floor(px(6, s))
+        br.x, br.y = self.btn.x, self.btn.y
+        br.w, br.h = self.btn.w, self.btn.h
+        sdl.set_draw_color(ren, theme.sel[1], theme.sel[2], theme.sel[3], 255)
+        sdl.render_fill_rect(ren, br)
+        sdl.set_draw_color(ren, theme.line[1], theme.line[2], theme.line[3], 255)
+        sdl.render_draw_rect(ren, br)
+    end
     local y = self.y + pad
     for _, t in ipairs(self.lines) do
         y = y + t.gap
@@ -186,6 +212,52 @@ function M:refresh()
     self:destroy()
     self:build()
     if self.ctx.v then self.ctx.v.dirty = true end
+end
+
+-- 当前词是否已在待记忆（走 vocab.memo.has，未挂载时静默 false）
+function M:in_memo()
+    if not self.word then return false end
+    local A = api()
+    if not A then return false end
+    local ok, r = pcall(A.memo_has, { word = self.word })
+    return ok and type(r) == "table" and r.has == true
+end
+
+-- 加入 / 移出待记忆（卡片按钮和 A 键都走这里）
+-- 记下书名与页号，将来复习队列能跳回原句
+function M:toggle_memo()
+    if not self.word then return end
+    local A = api()
+    if not A then
+        self.ctx.show_toast("词库未挂载", 2)
+        return
+    end
+    -- 书名 / 页号从 reader 实例取（ctx.v 只是视图状态表）；
+    -- page 存 1 基，将来复习队列能跳回原文
+    local R = self.ctx.get_reader and self.ctx.get_reader() or nil
+    local book = (R and R.book) or ""
+    local page = ((R and R.page) or 0) + 1
+    local ok, r = pcall(A.memo_toggle, { word = self.word, book = book, page = page })
+    if not ok or type(r) ~= "table" or not r.ok then
+        self.ctx.show_toast("待记忆写入失败", 2)
+        return
+    end
+    local added = (r.removed ~= true)
+    if added then
+        self.ctx.show_toast(string.format("已加入待记忆 · %s（共 %d 词）",
+            self.word, r.count or 0), 2)
+    else
+        self.ctx.show_toast(string.format("已移出待记忆 · %s（剩 %d 词）",
+            self.word, r.count or 0), 2)
+    end
+    self:refresh()   -- 按钮文案要跟着变
+end
+
+-- 点卡片里的按钮？（input 里鼠标按下先问这里）
+function M:hit_button(x, y)
+    local b = self.btn
+    if not (self.open and b) then return false end
+    return x >= b.x and x <= b.x + b.w and y >= b.y and y <= b.y + b.h
 end
 
 -- 当前页覆盖率（C 键）

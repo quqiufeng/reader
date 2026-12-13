@@ -48,6 +48,8 @@ function M:apply()
     v.refresh_text()
     -- 查词卡片开着时：字号/行距/边距变了词的位置就变了，直接收掉；
     -- 只换主题则重建纹理（卡片颜色和字体都来自旧主题）。
+    local rv = ctx.review or (ctx.get_review and ctx.get_review())
+    if rv and rv.open then rv:refresh() end
     local wb = ctx.wordbox or (ctx.get_wordbox and ctx.get_wordbox())
     if wb and wb.open then
         if style_changed then wb:close() else wb:refresh() end

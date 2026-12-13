@@ -165,6 +165,24 @@ M.SDLK_SLASH = 47
 M.SDLK_F = 102
 M.SDLK_Q = 113
 M.SDLK_O = 111
+M.SDLK_R = 114
+M.SDLK_G = 103
+M.SDLK_H = 104
+M.SDLK_I = 105
+M.SDLK_J = 106
+M.SDLK_K = 107
+M.SDLK_L = 108
+M.SDLK_M = 109
+M.SDLK_N = 110
+M.SDLK_P = 112
+M.SDLK_U = 117
+M.SDLK_V = 118
+M.SDLK_W = 119
+M.SDLK_X = 120
+M.SDLK_Y = 121
+M.SDLK_Z = 122
+-- 数字键：复习面板四档评分、设置面板行选择都按裸数字
+for i = 0, 9 do M["SDLK_" .. i] = 48 + i end
 
 function M.init()
     return lib.SDL_Init(M.INIT_VIDEO) == 0

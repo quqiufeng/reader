@@ -244,6 +244,8 @@ local st
 
 local wordbox
 
+local rev        -- 复习面板（R）
+
 local lib
 local remote
 
@@ -504,11 +506,26 @@ st = require("ui.settings").new({
 
 wordbox = require("ui.wordbox").new({
     v = v, sdl = sdl, ttf = ttf, ren = ren, S = S, ffi = ffi,
+    -- v 是视图状态表（没有 book/page），书名页号得问 reader 实例 R
+    get_reader = function() return R end,
     get_theme = function() return theme end,
     get_wh = function() return W, H end,
     get_fonts = function() return f_body, f_title, f_page end,
     utf8_chars = utf8_chars,
     show_toast = function(text, secs) v.show_toast(text, secs) end,
+})
+
+rev = require("ui.review").new({
+    v = v, sdl = sdl, ttf = ttf, ffi = ffi, ren = ren, S = S,
+    utf8_chars = utf8_chars,
+    get_theme = function() return theme end,
+    get_wh = function() return W, H end,
+    get_fonts = function() return f_body, f_title, f_page end,
+    get_reader = function() return R end,
+    show_toast = function(text, secs) v.show_toast(text, secs) end,
+    load_page = function(page) v.load_page(page) end,
+    open_book = function(path) return v.open_book(path) end,
+    close_panels = function() v.close_panels() end,
 })
 
 lib = require("ui.bookshelf").new({
@@ -754,6 +771,7 @@ local function apply_resize(nw, nh) return winmod:apply_resize(nw, nh) end
 
 v.close_panels = function()
     if wordbox.open then wordbox:close() end
+    if rev.open then rev:close() end
     if toc.open then toc:close() end
     if bm.open then bm:close() end
     if st.open then st:close() end
@@ -771,6 +789,7 @@ local function current_panel()
         bookmarks = bm.open,
         settings = st.open,
         library = lib.open,
+        review = rev.open,
     })
 end
 
@@ -782,6 +801,7 @@ local function render_frame()
         bookmarks = function() bm:draw() end,
         settings = function() st:draw() end,
         library = function() lib:draw() end,
+        review = function() rev:draw() end,
         content = draw_page,
     })
     if wordbox.open then wordbox:draw() end
@@ -837,7 +857,7 @@ v.take_snapshot = function() return screenshot:take() end
 local input = require("ui.input").new({
     v = v, sdl = sdl, rd = rd, S = S, header = header,
     browser = browser, toc = toc, bm = bm, st = st, lib = lib,
-    wordbox = wordbox,
+    wordbox = wordbox, rev = rev,
     get_page = function() return R.page end,
     get_tex_h = function() return v.tex_h end,
     get_is_txt = function() return R.is_txt end,
@@ -866,7 +886,7 @@ local input = require("ui.input").new({
 
 remote = require("ui.remote").new({
     v = v, rd = rd, settings = settings, lib = lib, toc = toc, bm = bm, st = st,
-    reader = R,
+    rev = rev, reader = R,
     get_page = function() return R.page end,
     get_total = function() return R.total end,
     get_book = function() return R.book end,
@@ -926,7 +946,7 @@ remote.click = function(self, id)
     return orig_click(self, id)
 end
 
--- 词库语义入口（P0-4）：vocab.stats / vocab.lookup / vocab.search / vocab.coverage / vocab.attach
+-- 词库语义入口（P0-4）：vocab.stats / lookup / search / coverage / attach / memo.*
 -- 惰性 require + 惰性 mmap，启动不付代价；vocab.coverage 不给 text 时自动取当前页正文。
 local orig_call_vocab = remote.call
 remote.call = function(self, fn, args)
@@ -938,7 +958,7 @@ remote.call = function(self, fn, args)
         if not okr then
             return { ok = false, error = "vocab_api unavailable: " .. tostring(API) }
         end
-        local op = fn:sub(7)
+        local op = fn:sub(7):gsub("[%.%-]", "_")   -- vocab.memo.add → memo_add
         local h = API[op]
         if not h then
             return { ok = false, error = "unknown vocab fn: " .. fn }

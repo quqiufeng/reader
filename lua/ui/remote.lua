@@ -110,6 +110,11 @@ function M:click(id)
     elseif id == "app.back" then
         local quit = self:back()
         return { ok = true, quit = quit, state = quit and nil or self:state() }
+    elseif id == "app.review" then
+        local rev = ctx.rev
+        if not rev then return { ok = false, error = "review panel unavailable" } end
+        rev:toggle()
+        return { ok = true, open = rev.open, progress = rev:progress() }
     elseif id == "app.quit" then
         ctx.quit()
         return { ok = true }
@@ -290,6 +295,16 @@ function M:call(fn, args)
     elseif fn == "app.eye" then
         ctx.toggle_eye()
         return { ok = true, theme = ctx.settings.theme, state = self:state() }
+    elseif fn == "app.review" then
+        local rev = ctx.rev
+        if not rev then return { ok = false, error = "review panel unavailable" } end
+        if args.open == false then rev:close() else rev:show(args.restart and true or false) end
+        return { ok = true, open = rev.open, progress = rev:progress() }
+    elseif fn == "app.review_grade" then
+        local rev = ctx.rev
+        if not rev or not rev.open then return { ok = false, error = "review panel closed" } end
+        rev:grade(tostring(args.grade or "good"))
+        return { ok = true, open = rev.open, progress = rev:progress(), word = rev:current() }
     elseif fn == "reader.text" then
         local total, page = ctx.get_total(), ctx.get_page()
         local n = tonumber(args.page)
@@ -387,7 +402,8 @@ function M:actions()
     return {
         "reader.next", "reader.prev", "app.library", "app.toc",
         "app.bookmarks", "app.settings", "app.fullscreen",
-        "app.maximize", "app.dual", "app.eye", "app.back", "app.quit",
+        "app.maximize", "app.dual", "app.eye", "app.back",
+        "app.review", "app.quit",
     }
 end
 
