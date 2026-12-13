@@ -899,3 +899,62 @@ smoke 7，**0 fail**；`algorithm` → 6 科目 35 份词表、`process` → 17 
 **回归**：`tools/auto_vocab.lua` 加 10 条断言（所有格 4 + 分词 4 + coverage 2）
 → **95 项**；`./tools/test.sh` → unit 30 / **vocab 95** / core 7 / agent 18 /
 smoke 7，**0 fail**。
+
+---
+
+## 8.17 P0-4 完成：词库进入 Agent API（`vocab.*`）
+
+**目标**：外部 Agent 能像 `reader.text` 一样直接查词/搜词/算覆盖率，不碰 UI，
+也不把整本词库塞进上下文。
+
+**分层**（照 `pair.*` 的既有做法，monkey-patch `remote.call`）：
+
+```
+外部 Agent  →  reader-agent vocab-lookup algorithm
+           →  automation/agent.lua      :vocabLookup/vocabSearch/vocabCoverage/vocabStats/vocabAttach/vocabNs
+           →  lua/core/automation.lua   :jget 解析 + args 白名单
+           →  lua/ui/app.lua            :fn:sub(1,6)=="vocab." → 惰性 require vocab_api
+           →  lua/core/vocab_api.lua    :纯函数语义层（stats/attach/lookup/search/coverage/ns_list/state/dispatch）
+           →  lua/core/vocab.lua        :mmap .rvd
+```
+
+**返回值都是裁剪过的**：`lookup` 只给 `{word, direct, phon, pos, def, votes, forms, ns}`，
+`coverage` 只给 `unknown_top30` 而非全量未收录表，避免 Agent 上下文被词库撑爆。
+`vocab.coverage` 不传 `text` 时由 App 侧补当前页正文（双栏含右页）。
+
+**踩到的三个坑**：
+
+1. `jget` 正则 `((\\.|[^"\\])*)` —— **Lua 模式不支持对捕获组重复**，`*` 落在
+   `)` 后面变成字面量，于是所有带字符串参数的调用全部取不到值，`reader.open`
+   静默失败 11 项。改成逐字符扫描器，顺带支持 `\uXXXX` → UTF-8（BMP）。
+   > 教训：改 JSON 解析这种公共路径，必须跑 agent 段；单测词库看不出来。
+2. `d.stats()` 少了冒号 → `attempt to index local 'self' (a nil value)`。
+3. **模块搜索路径**：`lua/core/` 内部彼此用裸名 require（`vocab_norm`/`vocab_bin`），
+   tools 侧本来就把 `lua/core` 放进 `package.path`，但 **App 进程只有 `lua/?.lua`**，
+   于是 `core.vocab_api` 在 App 里加载失败、`vocab.*` 整段被 SKIP（测试没报 FAIL，
+   是静默跳过 —— 这种“绿着跳过”最危险）。修法：模块自己在加载时从现有 path 模板
+   派生 `core/?.lua` 变体补进 `package.path`，不依赖启动方式或 cwd。
+
+**验证**（不只看单测，走真实 App socket）：
+
+| 层 | 数量 | 结果 |
+|---|---|---|
+| `tools/auto_vocab.lua`（纯函数层，5 词 fixture + 真库） | 95 → **121** | 0 fail |
+| `tools/auto_agent.lua`（Xvfb + socket + 真库 80,563 词） | 18 → **26** | 0 fail |
+| `./tools/test.sh` 全量 | unit 30 / vocab 121 / core 7 / agent 26 / smoke 7 | **0 fail** |
+
+**真库实测**（App 内走 socket 调 `vocab.*`）：
+
+- `stats`：80,563 词 / 967 份词表 / 19 科目 / 10,405,298 B / mmap 0.03 ms
+- `lookup`：`Ability' ` → `ability`（归一化）、`stopped→stop`、`algorithms→algorithm`、
+  `jobs's→jobs`（`direct=false` 标识折叠命中）、`ns="考研"` 收窄生效、`zzzqx` 未收录
+- `search`：prefix `algor`（9 条，limit 5 生效）、中文释义 `放弃`、fuzzy `quixotc→quixotic`
+- `coverage`：乔布斯传当前页 **95.30%**，未收录 Top 全是专名
+
+**CLI**：`reader-agent vocab-stats | vocab-lookup <word> [ns] | vocab-search <q> [mode] [scope] [limit]
+| vocab-coverage [page] | vocab-ns | vocab-attach [path]`。
+
+**文档**：`AGENTS.md` §10.3 与 `native_reader.md` 函数表已加 6 行 `vocab.*`。
+
+**遗留**：词库目前不跟书架联动（`vocab.coverage` 需要外部传 text 或用当前页）；
+生词本（把未收录词 + 例句落地成可复习队列）留给 P1。

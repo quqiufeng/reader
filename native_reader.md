@@ -803,6 +803,12 @@ return M
 | `app.capture` | 截图到 `path` |
 | `app.snapshot` | 只截书页内容到 `path`（不传自动命名到 `$HOME`） |
 | `app.markdown` | `{path}` 当前页导出 Markdown 到 `$HOME`，无文本层自动 OCR，返回 `{ok,path}` |
+| `vocab.stats` | 词库概况 `{ok, words, decks, nns, ns, bytes, path}`；首次调用才 mmap 全库 |
+| `vocab.attach` | `{path}` 挂指定 `.rvd` 或 TSV 目录；省略挂默认全库；坏路径返回 `{ok=false,error}` |
+| `vocab.lookup` | `{word, ns?}` → `{ok, found, word, direct, phon, pos, def, votes, forms, ns}`；`direct=false` 表示靠词形折叠命中（`stopped→stop`、`jobs's→jobs`） |
+| `vocab.search` | `{q, mode?, scope?, ns?, limit?}`，`mode`=prefix/exact/substring/regex/fuzzy，`scope`=word/def/any，返回 `{hits, total}` |
+| `vocab.coverage` | `{text? , page?, ns?, skip_short?, unknown_limit?}`；不给 `text` 就取当前页正文，返回 `{total, known, ratio, percent, unique, unique_known, unknown[], lemma[]}` |
+| `vocab.ns_list` | 可用科目名（19 个一级目录），供 Agent 发现可用 `ns` |
 | `app.state` | 进程/窗口/内存状态 |
 | `app.quit` | 退出 |
 

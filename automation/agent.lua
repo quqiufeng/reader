@@ -117,6 +117,43 @@ function Agent:call(fn, t)
     return decode(self.c:call(fn, t and encode(t) or "{}"))
 end
 
+-- ---------------------------------------------------------------- 词库（P0-4）
+
+-- 词库概况：{ok, words, decks, nns, ns, bytes, path}
+function Agent:vocabStats() return self:call("vocab.stats") end
+
+-- 挂载词库：不传 path 用默认全库；传 .rvd 文件或 TSV 目录
+function Agent:vocabAttach(path)
+    return self:call("vocab.attach", path and { path = path } or nil)
+end
+
+-- 查词：{ok, found, word, direct, phon, pos, def, votes, forms, ns}
+--   direct=false 表示靠词形折叠命中（jobs's → jobs、stopped → stop）
+function Agent:vocabLookup(word, ns)
+    return self:call("vocab.lookup", { word = word, ns = ns })
+end
+
+-- 搜索：mode=prefix|exact|substring|regex|fuzzy，scope=word|def|any
+function Agent:vocabSearch(q, o)
+    o = o or {}
+    return self:call("vocab.search", {
+        q = q, mode = o.mode, scope = o.scope, ns = o.ns, limit = o.limit,
+    })
+end
+
+-- 覆盖率：opts.text 或 opts.page（省略即当前页）
+--   返回 {total, known, ratio, percent, unique, unknown[], lemma[]}
+function Agent:vocabCoverage(o)
+    o = o or {}
+    return self:call("vocab.coverage", {
+        text = o.text, page = o.page, ns = o.ns,
+        skip_short = o.skip_short, unknown_limit = o.unknown_limit,
+    })
+end
+
+-- 可用科目名列表
+function Agent:vocabNs() return self:call("vocab.ns_list") end
+
 -- 书库
 function Agent:library() return decode(self.c:call("reader.list")) end
 function Agent:libraryOpen() return self:call("app.library") end

@@ -80,6 +80,31 @@ if sf then sf:close() end
 local lib = a:library()
 check(lib and lib.items and #lib.items > 0, "library.list")
 
+-- ---------------------------------------------------------------- 词库（P0-4）
+-- App 内 automation.call 把 vocab.* 转发到 lua/core/vocab_api.lua，不碰 UI
+local rvd_repo = dir .. "/../vocab-data/vocab.rvd"
+local fr = io.open(rvd_repo, "rb")
+local has_rvd = fr ~= nil
+if fr then fr:close() end
+local vt = a:vocabAttach(has_rvd and rvd_repo or nil)
+if vt and vt.ok then
+    check(vt.stats and vt.stats.words > 1000, "vocab.attach", vt.stats and vt.stats.words)
+    local vs = a:vocabStats()
+    check(vs and vs.ok and vs.words > 1000, "vocab.stats", vs and vs.words)
+    local vl = a:vocabLookup("algorithm")
+    check(vl and vl.ok and vl.found and vl.word == "algorithm", "vocab.lookup")
+    check(a:vocabLookup("algorithms").word == "algorithm", "vocab.lookup 词形折叠")
+    check(a:vocabLookup("zzzzqqq").found == false, "vocab.lookup 未收录")
+    local vsr = a:vocabSearch("algor", { limit = 5 })
+    check(vsr and vsr.ok and #vsr.hits > 0 and #vsr.hits <= 5, "vocab.search")
+    local vc = a:vocabCoverage({ text = "The algorithm is an ability to abandon." })
+    check(vc and vc.ok and vc.total > 0 and vc.known > 0, "vocab.coverage", vc and vc.percent)
+    local vns = a:vocabNs()
+    check(vns and vns.ok and #vns.ns > 0, "vocab.ns_list", vns and vns.ns and #vns.ns)
+else
+    print("SKIP vocab.*（无词库文件，attach: " .. tostring(vt and vt.error) .. "）")
+end
+
 a:closeBook()
 a:close()
 print(string.format("[agent] %d ok, %d fail", ok, fail))

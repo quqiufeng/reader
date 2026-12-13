@@ -70,11 +70,43 @@ local function jser(v)
 end
 
 local function jget(s, key)
-    local v = s:match('"' .. key .. '"%s*:%s*"([^"]*)"')
-    if not v then return nil end
-    return v:gsub("\\\\", "\\"):gsub('\\"', '"')
-            :gsub("\\n", "\n"):gsub("\\r", "\r"):gsub("\\t", "\t")
-            :gsub("\\/", "/")
+    -- 手写扫描：Lua 模式不支持「对捕获组重复」((x)* 无效)，而 JSON 字符串里
+    -- 允许 \" 与 \\，旧版 [^"]* 又会在 \" 处截断（传整段正文给 vocab.coverage
+    -- 时会碎成半句）。逐字符走一遍既能吃转义，也没有回溯开销。
+    local _, e = s:find('"' .. key .. '"%s*:%s*"')
+    if not e then return nil end
+    local i, n, buf = e + 1, #s, {}
+    local escapes = { n = "\n", r = "\r", t = "\t", b = "\b", f = "\f" }
+    while i <= n do
+        local c = s:sub(i, i)
+        if c == '"' then
+            return table.concat(buf)
+        elseif c == "\\" then
+            local nx = s:sub(i + 1, i + 1)
+            if nx == "u" then
+                local hex = s:sub(i + 2, i + 5)
+                local cp = tonumber(hex, 16)
+                if cp and cp < 0x80 then
+                    buf[#buf + 1] = string.char(cp)
+                elseif cp then          -- UTF-8 编码（BMP；代理对少见，不展开）
+                    buf[#buf + 1] = string.char(0xE0 + math.floor(cp / 4096),
+                                                0x80 + math.floor(cp / 64) % 64,
+                                                0x80 + cp % 64)
+                end
+                i = i + 6
+            elseif escapes[nx] then
+                buf[#buf + 1] = escapes[nx]
+                i = i + 2
+            else
+                buf[#buf + 1] = nx
+                i = i + 2
+            end
+        else
+            buf[#buf + 1] = c
+            i = i + 1
+        end
+    end
+    return nil
 end
 
 local function jgetnum(s, key)
@@ -149,11 +181,20 @@ function M:handle(line)
         local args = {
             path = jget(line, "path"),
             q = jget(line, "q"),
+            word = jget(line, "word"),
+            text = jget(line, "text"),
+            ns = jget(line, "ns"),
+            deck = jget(line, "deck"),
+            mode = jget(line, "mode"),
+            scope = jget(line, "scope"),
             note = jget(line, "note"),
             theme = jget(line, "theme"),
             page = jgetnum(line, "page"),
             chapter = jgetnum(line, "chapter"),
             index = jgetnum(line, "index"),
+            limit = jgetnum(line, "limit"),
+            skip_short = jgetnum(line, "skip_short"),
+            unknown_limit = jgetnum(line, "unknown_limit"),
             selected = jgetnum(line, "selected"),
             row = jgetnum(line, "row"),
             delta = jgetnum(line, "delta"),

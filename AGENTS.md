@@ -292,6 +292,12 @@ a:close()
 | `app.capture` | `{path}` 截整个窗口（调试用） |
 | `app.snapshot` | `{path}` 只截书的内容页；不传 path 自动命名 |
 | `app.markdown` | `{path}` 把当前页（双栏含右页）导出 Markdown 到 `$HOME`；无文本层时自动 OCR；返回 `{ok, path}` |
+| `vocab.stats` | 词库概况 `{ok, words, decks, nns, ns, bytes}`（80,563 词 / 967 份词表 / 19 科） |
+| `vocab.attach` | `{path}` 挂 `.rvd` 或 TSV 目录；省略挂默认全库 |
+| `vocab.lookup` | `{word, ns?}` → `{ok, found, word, direct, phon, pos, def, votes, forms, ns}`；`direct=false` 为词形折叠命中 |
+| `vocab.search` | `{q, mode, scope, ns, limit}`，mode=prefix/exact/substring/regex/fuzzy |
+| `vocab.coverage` | `{text?, page?}` → `{total, known, ratio, percent, unique, unknown[]}`；不给 text 取当前页 |
+| `vocab.ns_list` | 可用科目名，供 Agent 发现 `ns` |
 | `app.maximize/fullscreen/dual/eye` | 视图切换 |
 | `app.quit` | 退出 |
 

@@ -183,12 +183,24 @@ elseif cmd == "snapshot" then
     emit(a:snapshot(arg[2]))
 elseif cmd == "markdown" or cmd == "md" then
     emit(a:markdown(arg[2]))
+elseif cmd == "vocab-stats" then
+    emit(a:vocabStats())
+elseif cmd == "vocab-ns" then
+    emit(a:vocabNs())
+elseif cmd == "vocab-attach" then
+    emit(a:vocabAttach(arg[2]))
+elseif cmd == "vocab-lookup" or cmd == "vocab" then
+    emit(a:vocabLookup(arg[2], arg[3]))
+elseif cmd == "vocab-search" then
+    emit(a:vocabSearch(arg[2], { mode = arg[3], scope = arg[4], limit = num(5) }))
+elseif cmd == "vocab-coverage" then
+    emit(a:vocabCoverage({ page = num(2) }))
 elseif cmd == "raw" then
     print(a:raw(arg[2] or '{"cmd":"state"}') or "{}")
 elseif cmd == "quit" then
     emit(a:quit())
 else
-    print("usage: reader-agent state|open|text|read|next|prev|goto|toc|bookmark|library|history|settings|scroll|zoom|pan|capture|snapshot|markdown|quit")
+    print("usage: reader-agent state|open|text|read|next|prev|goto|toc|bookmark|library|history|settings|scroll|zoom|pan|capture|snapshot|markdown|vocab-stats|vocab-lookup|vocab-search|vocab-coverage|vocab-ns|quit")
     os.exit(2)
 end
 

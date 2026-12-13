@@ -300,6 +300,53 @@ do
     check(not pcall(imp.import_xls, TMP .. "/nope.xls", {}), "import_xls: 坏文件报错")
 end
 
+-- ------------------------------------------------- vocab_api（P0-4 Agent 语义层）
+-- 纯函数层，不碰 UI；App 内由 automation.call 转发到同一份实现
+local AP = require("vocab_api")
+local at = AP.attach({ path = rvd })
+check(at.ok and at.stats.words == 5, "api: attach(.rvd) 5 词", at.stats and at.stats.words)
+check((AP.stats({}).words or 0) == 5, "api: stats 复用已挂载 deck")
+check(type(at.stats.bytes) == "number" and at.stats.bytes > 0, "api: stats.bytes")
+
+local lk = AP.lookup({ word = "Ability' " })
+check(lk.ok and lk.found and lk.word == "ability" and lk.direct == true,
+      "api: lookup 归一化（大小写/尾标点）", lk.word)
+check(lk.def and lk.def:find("能力") ~= nil, "api: lookup 返回释义", lk.def)
+check(lk.votes == 2, "api: lookup votes=2（两份词表）", lk.votes)
+check(#lk.ns == 2, "api: lookup 科目位掩码解出 2 科", #lk.ns)
+check(AP.lookup({ word = "ability", ns = "孤立" }).found == false,
+      "api: lookup ns 收窄不回落全库")
+check(AP.lookup({ word = "abilities" }).word == "ability",
+      "api: lookup 词形折叠 abilities→ability")
+check(AP.lookup({ word = "quixotic" }).found and AP.lookup({ word = "zzzz" }).found == false,
+      "api: lookup 命中/未命中")
+
+local sp = AP.search({ q = "abil", limit = 5 })
+check(sp.ok and #sp.hits >= 1 and sp.hits[1].word == "ability", "api: search prefix",
+      sp.hits[1] and sp.hits[1].word)
+check(sp.total >= 1 and #sp.hits <= 5, "api: search limit 生效", sp.total)
+check(AP.search({ q = "斑马", scope = "def" }).hits[1].word == "zebra", "api: search 中文释义")
+check(AP.search({ q = "abandon", mode = "exact" }).hits[1].word == "abandon", "api: search exact")
+check(AP.search({ q = "quixotc", mode = "fuzzy" }).hits[1].word == "quixotic", "api: search fuzzy")
+check(#AP.search({ q = "zebra", ns = "孤立" }).hits == 0, "api: search ns 收窄")
+
+-- 9 个词：5 个在库里（含 zebras 折叠 zebra），the/is/an/and 不在 5 词小样本里
+local cv = AP.coverage({ text = "The algorithm is an ability; zebras and quixotic abandon." })
+check(cv.ok and cv.total == 9, "api: coverage total=9", cv.total)
+check(cv.known == 5, "api: coverage 命中 5（含词形折叠）", cv.known)
+check(cv.percent == 55.6, "api: coverage percent", tostring(cv.percent))
+check(cv.unique == 9 and cv.unique_known == 5, "api: coverage unique",
+      tostring(cv.unique) .. "/" .. tostring(cv.unique_known))
+local cv2 = AP.coverage({ text = "zzzqx algorithm" })
+check(cv2.known == 1 and cv2.unknown_total == 1, "api: coverage 未收录词计数", cv2.unknown_total)
+check(cv2.unknown[1] and cv2.unknown[1].word == "zzzqx", "api: coverage unknown 明细")
+
+check(type(AP.dispatch("vocab.stats", {})) == "table", "api: dispatch 分发")
+check(AP.dispatch("vocab.nope", {}).ok == false, "api: dispatch 未知 op 报错")
+check(#AP.ns_list({}).ns == 3, "api: ns_list 3 科")
+-- 坏路径必须报错而不是静默成功
+check(AP.attach({ path = TMP .. "/nope.rvd" }).ok == false, "api: attach 坏路径报错")
+
 os.execute("rm -rf '" .. TMP .. "'")
 print(string.format("[vocab] %d ok, %d fail", ok, fail))
 os.exit(fail == 0 and 0 or 1)

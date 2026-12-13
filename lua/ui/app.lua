@@ -911,6 +911,46 @@ remote.click = function(self, id)
     return orig_click(self, id)
 end
 
+-- 词库语义入口（P0-4）：vocab.stats / vocab.lookup / vocab.search / vocab.coverage / vocab.attach
+-- 惰性 require + 惰性 mmap，启动不付代价；vocab.coverage 不给 text 时自动取当前页正文。
+local orig_call_vocab = remote.call
+remote.call = function(self, fn, args)
+    if type(fn) == "string" and fn:sub(1, 6) == "vocab." then
+        local okr, API = pcall(require, "core.vocab_api")
+        if not okr then
+            okr, API = pcall(require, "vocab_api")
+        end
+        if not okr then
+            return { ok = false, error = "vocab_api unavailable: " .. tostring(API) }
+        end
+        local op = fn:sub(7)
+        local h = API[op]
+        if not h then
+            return { ok = false, error = "unknown vocab fn: " .. fn }
+        end
+        local a = type(args) == "table" and args or {}
+        -- 覆盖率：允许 {page=N} 指定页，省略 text 时由这里补齐正文
+        if op == "coverage" and not a.text then
+            local targs = {}
+            if a.page then targs.page = a.page end
+            local t = orig_call_vocab(self, "reader.text", targs)
+            if not t or not t.ok then
+                return { ok = false, error = "no page text available" }
+            end
+            a = {}
+            for k, x in pairs(type(args) == "table" and args or {}) do a[k] = x end
+            a.text = t.text or ""
+            a.text_page = t.page
+        end
+        local okc, r = pcall(h, a)
+        if not okc then
+            return { ok = false, error = tostring(r) }
+        end
+        return r
+    end
+    return orig_call_vocab(self, fn, args)
+end
+
 local server = nil
 if shot == "" then
     local sock = os.getenv("READER_AUTOMATION_SOCK")
