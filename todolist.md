@@ -463,8 +463,52 @@ v:coverage(text)        -- → {total,known,ratio,unique,unique_ratio,lemma_hits
 | 未收录 top | 全是书里的歌谣/算法术语：`alouette`、`recursion`、`asymptotic` 等 |
 
 > P0 验收门槛「覆盖率 <30% 就换词表」→ **93.0% 远超，全库合并方案成立**。
-> 载入 3.5 s 是阅读时不该付的代价；接 UI 时先只载当前科目的目录（商务 4 份 = 10,282 行几乎瞬时），
-> 或把合并结果落成一份缓存 TSV 再按需载入（P1）。
+> 载入 3.5 s 是阅读时不该付的代价 → 已改为**二进制 + mmap 零解析**（见下）。
+
+### 词库二进制格式 `.rvd`（P0-3b，已落地）
+
+```text
+[header 64B][entries n×32B][buckets nb×4B][string pool]
+```
+
+- 写入侧 `tools/vocab_build.lua`：全库合并 → 按词排序 → 字段落进字符串池 → 开放寻址填桶（2 倍扩容，装载 ~0.31）→ 原子 `rename` 落盘，写完自检 4 个常用词。
+- 读取侧 `lua/core/vocab_bin.lua`：`mmap(MAP_PRIVATE/只读)` 后**不建任何 Lua 表**；查词 = 哈希取桶 + `memcmp` 比池内字节，全程零分配。
+- 两侧共用 `lua/core/vocab_norm.lua`（归一 / 折叠 / 分词 / 哈希），保证覆盖率与 TSV 版逐位一致。
+- `V.load()` 已有 `.rvd` 就用二进制，没有回落到 TSV；`V.load(nil,{tsv=true})` 强制 TSV（对比 / 校验用）。
+
+实测（同一份 80,047 词）：
+
+| | TSV 全库 | `.rvd` mmap |
+|---|---:|---:|
+| 打开/载入 | 3.68 s | **0.028 ms** |
+| 占盘 | 175 MB（964 份） | **7.6 MB**（池 4.2 MB） |
+| 查词 | 1.0 表查找 | 128 万次/秒 |
+| 覆盖率 | 93.0% / 85.2% / 286 | **93.0% / 85.2% / 286（一致）** |
+
+#### 与 lite 记忆底座的对照（`~/.local/share/lite/lua/core/{memory,memdb,memory_io}.lua`）
+
+lite 自己的记忆是一套成熟方案：`mem.bin`（mmap 二进制 + `mem.lock` flock 独占写）+ `memdb`
+（append-only JSONL）。词库是**只读**，所以整套锁机制都不需要，但有四条直接沿用：
+
+| 借鉴点 | lite 的做法 | 词库的落地 |
+|---|---|---|
+| 二进制是派生产物 | `memory_io` 导出 JSONL，理由写明「二进制带指针/偏移，跨版本不保证能读」 | **TSV 是权威，`.rvd` 是缓存**：`V.load` 遇到 magic/版本/entry_size 不符就静默回落 TSV 解析，builder 可从 TSV 随时重建 |
+| 自检函数 | `cache_check(db_dir)` 只读校验 | `deck:verify()`：magic / 偏移覆盖 / 桶指向 / 字段越界 / **字母序**，builder 落盘后自动跑一遍，坏了直接退出码 1 |
+| 前缀/模糊搜索 | `cache_search_prefix` / `_fuzzy` / `_range`（C 里维护索引） | entries 构建时已按字母序，**二分即可**（80k 词 ≈17 次比较，0.03 ms），无需额外索引；fuzzy 用带状编辑距离，主动查错拼时才跑（37–77 ms） |
+| 坏数据只丢一行 | memdb「一行坏了只丢那一行，scan 跳过即可」 | builder 字段超长跳过并计数，不再 `error()` 整批失败 |
+
+**故意没抄的**：
+
+- **不做写锁/多写者**：词库只读，写只发生在离线构建；重建用 `rename` 原子替换，
+  正跑着的进程持有旧 inode 的 mmap 照常读，不需要 `mem.lock`（也就不会踩 lite 那个
+  `O_CLOEXEC` 忘加 → 残留子进程霸占 flock → 静默降级 readonly 的坑）。
+- **不用 TTL / 命名空间**：不需要过期，科目信息已在词条 `votes` 与源目录里。
+- **用户态数据（生词本 / 查词历史 / 掌握度）将来仍走 memdb 那套 append-only JSONL**：
+  那些是热数据、可人工改、要跨机同步，跟只读词库是两类东西，不该混进 `.rvd`。
+
+顺带修掉两个折叠 bug（TSV 版同样存在）：
+`stem:sub(-2)` 是**最后两个字符**不是倒数第二个 → 双写还原 `stopped→stop` 从未生效，改 `sub(-2,-2)`；
+`used/using` 剥完只剩 `us` 会撞上代词 us → 裸词干要求 ≥3 字母，`using→use`。
 
 ## 8.5 数据模型
 
@@ -618,3 +662,48 @@ vocab.detach
 - 共用同一份 `trans` 后端与 cache（释义兜底、例句翻译都走它）
 - 双语状态与词表状态分离：关双语不动 `vocab_state`，反之亦然
 - 不因为加辞典而改变单栏/双栏页数（硬要求：不改原文断行与分页）
+
+## 8.13 词库 namespace 与搜索（对照 lite 的 ns/搜索语义）
+
+**namespace = 科目**，不额外建元数据：词表目录第一级（`5.考研/` → `考研`），
+`clean_ns` 去掉 `N.` 前缀；每词存一个 u64 位掩码，一个词可同时属于多个科目，
+查归属 O(1)。最多 64 个科目（现在 19 个）。
+
+- `ns_list()` → `[{name, words, rows}]`，按**名字字节序**排，bit 由此固定，
+  两次构建出的 `.rvd` 逐字节可比。
+- `ns_mask(spec)`：`"考研"` / `{"考研","雅思"}` → 位掩码；未知名字返回 0（不回落全库）。
+- `ns_names(mask)` → 名字数组，按 bit 序。
+- `lookup(w, {ns=...})`、`coverage(text, {ns=...})`、`search(q, {ns=...})` 三处同口径。
+
+**搜索**（`vocab_norm.search` 是唯一实现，两后端共用）：
+
+| mode | 说明 |
+|---|---|
+| `prefix`（默认） | 整词命中标 `exact` 并排最前，其余按前缀 |
+| `exact` | 整词相等 |
+| `substring` | 包含 |
+| `regex` | Lua 模式，非法正则返回 `{}, 0, err` |
+| `fuzzy` | 带状 DP 编辑距离，阈值按长度 1/2/3 |
+| `scope` | `word`（默认）/ `def` / `any`；中文查询自动切 `def` |
+
+排序：`exact > prefix > substring|regex|def > fuzzy`；同级 **votes 降、词字母升**。
+返回 `hits, total`（两个值，不是字段），`max_results` 默认 20、上限 500。
+
+### 这轮修掉的两个真 bug
+
+1. **bin 的 prefix 快路径没排序**：二分定位到前缀区间后按文件序直接返回，
+   而 TSV 后端按 votes 降序 → 同一查询两后端结果顺序不同（`aband` 对得上，
+   `a`/`pre` 就对不上）。改为先全收再调共享的 `norm.sort_hits`。
+2. **prefix 模式整词命中的标签不一致**：bin 标 `exact`、TSV 标 `prefix`，
+   导致 `pre` 在 bin 排第 1、在 TSV 排第 6（被 limit 截掉）。统一为：
+   prefix 模式下 `w == needle` 即 `exact`。
+
+### 回归
+
+`tools/auto_vocab.lua`（新增，接进 `tools/test.sh` 的 `== vocab ==` 段）：
+临时造 3 个科目的小样本 → 真实 `vocab_build` 生成 `.rvd` →
+**62 项断言**：ns 名去前缀与字节序、同科目重复只计一次、ns 过滤/并集/未知 ns、
+五种搜索模式 + 中文释义 + total + max_results、两后端逐条一致（含顺序）、
+覆盖率同口径、`verify()` 自检、magic 不符拒载。
+
+`./tools/test.sh`：unit 30 / vocab 62 / core 7 / agent 18 / smoke 7，全 0 fail。

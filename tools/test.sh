@@ -60,6 +60,9 @@ export LUA_CPATH="$ROOT/third_party/cjson/lua/5.1/?.so;;"
 echo "== unit =="
 "$LUAJIT" "$ROOT/tools/auto_unit.lua"
 
+echo "== vocab =="
+"$LUAJIT" "$ROOT/tools/auto_vocab.lua"
+
 echo "== core =="
 "$LUAJIT" "$ROOT/tools/auto_core.lua"
 
