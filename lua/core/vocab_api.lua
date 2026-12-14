@@ -176,6 +176,91 @@ function M.lookup(args)
     }
 end
 
+-- 命中测试：UI 高频调用（整页几百个词），只回布尔，不建对象、不拆 ns。
+-- 走 deck 的 lookup（含词形折叠：algorithms → algorithm），单次约 3 µs。
+-- min_votes：只认「至少这么多份词表都收录」的词（高质量词判定用）。
+-- min_level：难度下限，低于它（太简单的词）算不命中；0 / nil = 不过滤。
+function M.has_word(word, min_votes, min_level)
+    if not word or word == "" then return false end
+    local d = getd()
+    if not d then return false end
+    local ok, hit = pcall(d.lookup, d, word)
+    if not ok or hit == nil then return false end
+    if min_votes and min_votes > 0 and (hit.votes or 0) < min_votes then
+        return false
+    end
+    if min_level and min_level > 0 then
+        local lv = M.level_of(hit.word or word)
+        if lv and lv > 0 and lv < min_level then return false end
+    end
+    return true
+end
+
+-- 收录广度：votes = 有多少份词表收录这个词（本库 967 份词表，实测上限 422）。
+-- 扫一遍全库取最大值当基准，懒计算一次；返回
+--   {ok, words, decks, max_votes, core = ceil(ratio*max_votes)}
+-- 「80% 的辞典都收录」在本库无法按 decks 直接算（最大只有 43.6%），
+-- 所以按相对最强收录度取比值，阈值语义仍是一句话：越接近 max_votes 越「核心」。
+local ATTEST = nil
+function M.attest()
+    if ATTEST then return ATTEST end
+    local d, err = getd()
+    if not d then return { ok = false, error = err or "no vocab attached" } end
+    local mx = 0
+    local ok = pcall(function()
+        for e in d:each() do
+            local v = e.votes or 0
+            if v > mx then mx = v end
+        end
+    end)
+    if not ok then return { ok = false, error = "scan failed" } end
+    ATTEST = { ok = true, words = d.size, decks = d.ndeck, max_votes = mx }
+    return ATTEST
+end
+
+-- 「高质量词」票数阈值：ratio 默认 0.8（相对 max_votes）
+function M.core_votes(ratio)
+    ratio = ratio or 0.8
+    local at = M.attest()
+    if not at.ok then return nil end
+    local t = math.ceil((at.max_votes or 0) * ratio)
+    if t < 1 then t = 1 end
+    return t, at
+end
+
+-- 词难度索引（懒构建、缓存一次）：ffi uint8_t[nwords]，值 = 该词所属最易词表的得分×10。
+-- 只有「词表难度标注」用得上（正文标注的难度下限），失败就返回 nil，调用方退回不过滤。
+local LEVELS, LEVELS_ERR = nil, nil
+function M.levels()
+    if LEVELS then return LEVELS end
+    if LEVELS_ERR then return nil end
+    local d = getd()
+    if not d then LEVELS_ERR = "no vocab"; return nil end
+    local ok, mod = pcall(require, "core.dict")
+    if not ok then ok, mod = pcall(require, "dict") end
+    if not ok or not mod or not mod.word_levels then
+        LEVELS_ERR = "no dict module"
+        return nil
+    end
+    local ok2, lvl = pcall(mod.word_levels, d)
+    if not ok2 or not lvl then LEVELS_ERR = "word_levels failed"; return nil end
+    LEVELS = lvl
+    return lvl
+end
+
+-- 单词难度（0 = 不在任何词表里 / 索引不可用；否则 1.00–10.00）
+-- 词形折叠命中时传 hit.word 才是词库里的原形。
+function M.level_of(word)
+    if not word or word == "" then return nil end
+    local lvl = M.levels()
+    if not lvl then return nil end
+    local d = getd()
+    if not d then return nil end
+    local ok, i = pcall(d._find, d, word)
+    if not ok or not i then return 0 end
+    return (lvl[i] or 0) / 10
+end
+
 -- vocab.search { q, mode?, scope?, ns?, limit? }
 function M.search(args)
     args = args or {}
@@ -538,7 +623,8 @@ function M.due(args)
     return res
 end
 
--- vocab.review { word, grade, ts? }  grade: 0..3 / again|hard|good|easy / 忘记|模糊|认识|简单
+-- vocab.review { word, grade, ts? }  grade: 0..3 / again|hard|good|easy
+--   也认中文：没记住|还模糊|已经记住（面板只给这三档）
 --   词不在待记列表里会自动加入（既然都在背了，就该出现在队列里）。
 function M.review(args)
     args = args or {}
