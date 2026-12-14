@@ -368,11 +368,17 @@ a:read(count, opts)      a:turn(n, delay)   a:close()
 - **`review.tsv` 一行一个状态**：
   `R<TAB>word<TAB>ts<TAB>grade<TAB>reps<TAB>lapses<TAB>interval<TAB>ease<TAB>due`，
   后行覆盖前行 → O(1) 恢复、崩溃只丢最后一行。
-- **四档评分**：`again`(0) / `hard`(1) / `good`(2) / `easy`(3)。
+- **三档反馈（人给）**：`没记住` = again(0) / `还模糊` = hard(1) / `已经记住` = good(2)。
+  面板上只有这三个按钮与 `1 2 3`；`easy`(3) 仍可由 Agent / 命令行评分，但不给按钮。
   - again：reps 归零、lapses+1、ease−0.20、**10 分钟后**再来（当天会重新进队列）；
-  - hard：间隔 ×1.2、ease−0.15；
-  - good：1 → 6 → interval×ease（SM-2 原式）；
+  - hard：**还没上日台阶（iv<1，新词或刚忘过的词）→ 当天 4 小时后再考一次**；
+    已上台阶（iv≥1）→ 间隔 ×1.2；两种情况都 ease−0.15；
+  - good：iv<1（学习期）→ 1 天；否则 1 → 6 → interval×ease（SM-2 原式）；
   - easy：新词 4 天，否则 interval×ease×1.3、ease+0.15。
+  - **评分即改权重**：一次评分写回该词的 `interval / ease / lapses / due`，
+    下次取词按 `worth()` 排序，队列顺序随之变化（不需要单独「调权重」接口）。
+  - 验收口径：新词三档必须互不相同 —— again 当日 10 分钟、hard 当日 4 小时、
+    good 明天；「还模糊」再「已经记住」应落在 1 天，不许 4 小时内跳到 6 天。
 - **护栏**：ease 夹在 [1.3, 2.8]；间隔 ≤730 天；1/6 天台阶不抖动，
   一周以上才 ±5% 稳定抖动（按词哈希，可复现），避免同一天挤爆；
   lapses ≥8 → `leech`（顽固词，可 `skip_leech` 跳过）。
@@ -389,7 +395,9 @@ a:read(count, opts)      a:turn(n, delay)   a:close()
 - 卡片内容：**单词 / 音标 / 词性+中文释义 / 出处（书名·页号）**，
   上一词的评分结果与到期预告做一行灰字提示（「认识 · 明天 · algorithm」），
   顶部进度 `复习 1/4 · 剩 2`。
-- 四档评分：键 `1 2 3 4` 或 `a h g e`，也可直接**点按钮**；空格 = 跳过（不计分）。
+- 三档反馈：键 `1 2 3`（= 没记住 / 还模糊 / 已经记住）或直接**点按钮**；
+  空格 = 跳过（不计分）。`a h g e` 等字符串评分仍可由 `vocab.review` 传，
+  但 `easy` 没有按钮。
 - `G` 跳回该词原书页并关面板（`reader.goto` 同一个落点），`Esc` 关面板。
 - 会话语义：一轮过完所有到期词，`again` 回队尾，hard/good/easy 即通过；
   `done` = 队列空且本轮无 again；20 轮护栏防死循环。
@@ -409,6 +417,49 @@ a:call("app.review", {open=false})               -- 关面板
 
 > 键位依赖 `lua/ffi/sdl2.lua` 的 `SDLK_*` 常量；缺常量时按键**静默无效**
 > （数字键与 `R`/`G` 曾因此失效），新增快捷键先确认常量存在。
+
+### 10.4.4 正文英文标注（红下划线）
+
+英文书里把「认识的词」或「生词」直接标在正文下，一眼看出该背哪些。
+
+- **设置项 `underline`** 四档（循环顺序）：`off`（关）→ `core`（高质量词）→
+  `hit`（词库命中）→ `new`（词库查不到 = 生词），默认 `core`。
+  三处都能改：设置面板第 8 行「英文标注」、`U` 键循环、
+  `settings.set {underline=...}`（socket 白名单里，漏加字段会静默变 nil）。
+  唯一真源是 `ui/word_mark.ORDER/NAMES`，其余地方都从它读，别再各写一份。
+- **`core` 的口径**：词库 `votes` = 有多少份词表收录该词（本库 967 份 / 80563 词），
+  实测最强收录度 `max_votes=422`（43.6%），**没有词能到「80% 的词表」= 774**，
+  所以 80% 落到**相对最强收录度**：`vocab_api.core_votes(0.8)` = `ceil(0.8×max)` = 338，
+  全库约 800 词（top 1%）。一页 134 个不同词里命中 15 个，
+  典型如 `study / obtain / positive / performs / transforms`，而 `algorithm / recursion`
+  这类反而不够 —— 这就是用户要的「大多数词典都收的高质量词」。
+- 判定走 `vocab_api.has_word(word, min_votes)`（`deck:lookup`，含词形折叠：
+  `Algorithms` 命中 `algorithm`），词形先用小写再查一次；`min_votes=0` 即任意收录。
+- **待记忆的词永远标，画成红色短长方形**（词首 35%、最短 8px、厚 3px，不是整词下划线）：`memo.tsv` 里的词（点「＋ 加入待记忆」
+  加进去的、你还没记住的）不管当前是 `core` 还是 `hit` 模式都要标出来，`new` 模式下也照样加粗；
+  「我正在背的词，翻到原文必须一眼认出来」。待记忆清单变化（加/移）会让标注缓存失效，
+  按 memo 条数判定，不用重启。memo 判定含词形折叠，442 次 `pcall(m.has)` ≈ 0.15 ms/页。
+- 只标**纯英文词**：长度 4–32、`[%a][%a%-']*`（允许 `well-known` / `don't`），
+  中文、数字、断词残留（末尾连字符）一律跳过；太短的 `a/is/of` 不标，否则糊住正文。
+- 画法：`rd.page_words` 一次吐整页词矩形（一页 3.8 ms，首页 58 ms 含 stext 首建），
+  Lua 侧判定后按 `页:布局签名:模式` 缓存，绘制层在页纹理之后叠红色线（`MARK_INK`），
+  不影响分页与翻页。
+- `core` 模式的阈值每个 `word_mark` 实例只算一次（`attest` 扫全库 56 ms，
+  由 `vocab_api.core_votes` 内部缓存）；词库没挂上时整页不标，不崩。
+- 截图两路都覆盖：`app.capture` 走 SDL 绘制层本来就有；`app.snapshot` 是重新
+  `rd.render_page` 拼像素、绕过绘制层，所以额外用 `wmark:paint_rgba` 把线画进缓冲——
+  **两条路必须一致**，只改绘制层会让截图丢标注。
+- 双栏时左右页都标（右页 = 下一页）；双语对照（`v.bil`）只标原文侧，避免译文串行。
+- TXT 文档不标（无文字层矩形信息）。
+
+```lua
+local a = assert(require("agent").new())
+a:setSettings({underline="core"})  -- 默认：只标高质量词（top 1% 收录度）
+a:setSettings({underline="hit"})   -- 只要词库收录就标
+a:setSettings({underline="new"})   -- 只看生词
+local p = a:snapshot()             -- 截图里也有下划线
+a:setSettings({underline="off"})
+```
 
 ### 10.5 原始协议
 

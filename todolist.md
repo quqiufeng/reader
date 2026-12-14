@@ -640,13 +640,36 @@ vocab.detach
 - [x] SM-2 变体调度 + 单元测试（`review_index.lua` 日桶索引 + `vocab_review.lua`，
       `R` 行 append-only 存 reps/lapses/interval/ease/due）
 - [x] `vocab.due` / `vocab.review` / `vocab.review.stats` / `vocab.review.log`
-      （消费待记列表的调度层；四档 again/hard/good/easy）
-- [x] 复习面板（`R` 键）：词 / 音标 / 释义 / 出处页，四档按钮与 `1-4`·`a h g e` 键，
-      `G` 跳回原书页；会话语义「直到全部通过」（again 回队尾，20 轮护栏）
+      （消费待记列表的调度层；`again/hard/good/easy` 四值，面板对外只给三档）
+- [x] 复习面板（`R` 键）：词 / 音标 / 释义 / 出处页，**三档反馈**（没记住 / 还模糊 /
+      已经记住，键 `1 2 3` 或点按钮），`G` 跳回原书页；
+      会话语义「直到全部通过」（again 回队尾，20 轮护栏）
+- [x] 三档反馈对齐记忆曲线：新词 again 10 分钟 / hard **当天 4 小时** / good 明天，
+      老词 hard 间隔 ×1.2；学习期（iv<1）的 good 只上 1 天台阶；
+      面板 flash 用 `interval` 说「4 小时后」而不是取整后的「10 分钟后」
 - [x] `vocab.session` / `vocab.recall` / `app.review` / `app.review_grade` 经 socket
+- [x] 正文英文标注（红下划线）：`underline` = `off`/`core`(高质量词)/`hit`(词库命中)/`new`(生词)，
+      默认 `core`：`votes ≥ ceil(0.8×max_votes=422)` = 338（全库约 800 词 / top 1%），
+      「80% 的词典都收录」按相对最强收录度落地（本库没有词能到 774 票）；
+      设置面板第 8 行 + `U` 键循环 + `settings.set`；`rd.page_words` 取整页词矩形，
+      `has_word` 判定（含词形折叠），只标 4–32 长的纯英文词；`app.capture` 走绘制层、
+      `app.snapshot` 用 `paint_rgba` 画进像素，两路一致；双栏两侧都标，TXT 不标
+- [x] 待记忆的词（没记住的）在任何标注模式下都标，画成红色短长方形
+      （词首 35% / 最短 8px / 厚 3px）；memo 条数变化即失效缓存重算，
+      `paint_rgba` 与绘制层同参（`MEMO_BAR/MEMO_MIN_W/MEMO_THICK`）
 - [ ] trans 兜底：本地词库没收录的长尾词走翻译
 
 #### P1 踩坑记录
+
+- **新词 hard 与 good 同一天**：原来 hard 一律 `interval×1.2`，新词 interval=0 时
+  被兜成 1 天，和 good 完全一样 → 三档里有档对队列毫无影响。改为 `iv<1` 走
+  `HARD_SOON=4h` 当场复习；随后 `iv<1` 的 good 也必须只上 1 天（否则 4 小时内 1→6 天）。
+- **flash 把 4 小时说成「10 分钟后」**：`due_in_days` 是取整的天数（0.166→0），
+  文案要先用 `interval`（天，可为小数）判小时档。
+- **回归污染真实生词本**：`vocab_memo` / `vocab_review` 走 `$HOME`，而 `tools/test.sh`
+  只隔离了 `XDG_DATA_HOME` → `auto_agent.lua` 把测试词写进用户 `memo.tsv`，
+  还会让 `memo.list full` 的「认死 words[1]」偶发失败。现在 `test.sh` 显式导出
+  `READER_MEMO_FILE` / `READER_REVIEW_FILE` 到临时目录，测试改为按词名查找。
 
 - 卡片压在词下方遮正文 → 改贴词侧边（右优先、左兜底），纵向与词居中。
 - 词库 `def` 本身带词性（`n. 算法`），再加 `pos` 前缀会成 `n  n. 算法` → 判断前缀。

@@ -799,7 +799,7 @@ return M
 | `reader.toc` | 目录 JSON；PDF/TXT 为 `page`，重排格式为 `chapter` |
 | `reader.bookmark.add/list/remove` | 书签 |
 | `reader.highlight.add/list` | 高亮/笔记 |
-| `settings.get/set` | 主题、字体、字号、行距、边距、单双页 |
+| `settings.get/set` | 主题、字体、字号、行距、边距、单双页、`underline`（`off\|core\|hit\|new` 英文标注）、`min_level`（0–10 标注难度下限） |
 | `app.capture` | 截图到 `path` |
 | `app.snapshot` | 只截书页内容到 `path`（不传自动命名到 `$HOME`） |
 | `app.markdown` | `{path}` 当前页导出 Markdown 到 `$HOME`，无文本层自动 OCR，返回 `{ok,path}` |
@@ -817,15 +817,37 @@ return M
 | `vocab.memo.export` | `{format?, path?, order?}` → `{ok, count, path, format, hit, miss}`；md/tsv/json 三选一 |
 | `vocab.memo.has` | `{word}` → `{ok, has}` |
 | `vocab.due` | `{limit?, now?, full?, include_future?, skip_leech?}` → 到期复习队列 `{ok, count, total, counts, today, reviewed, words[]}` |
-| `vocab.review` | `{word, grade, book?, page?}` → 评分一次，`grade` 为 `0..3`/`again|hard|good|easy`；返回 `{ok, interval, ease, due, due_in_days, reps, lapses, leech}` |
+| `vocab.review` | `{word, grade, book?, page?}` → 评分一次，`grade` 为 `0..3`/`again|hard|good|easy`，也认中文 `没记住|还模糊|已经记住`；返回 `{ok, interval, ease, due, due_in_days, reps, lapses, leech}` |
 | `vocab.review.stats` | `{}` → `{ok, total, new, learning, review, mature, leech, due, today, reviewed, path}` |
 | `vocab.review.log` | `{word?, limit?}` → 评分流水（倒序） |
 | `vocab.recall` | `{limit?, now?, full?}` → 最值得复习的词（`worth()` 两段式：到期→新词） |
 | `vocab.session` | `{restart?}` → 打开/续一次「直到全部通过」的会话，返回 `{ok, current, progress}` |
 | `app.review` | `{open?, restart?}` → 复习面板（`R` 键同一条路）：开/关/重开会话，返回 `{ok, open, progress, current}` |
-| `app.review_grade` | `{grade}` → 面板内评分（`0..3`/`again\|hard\|good\|easy`），自动进下一词 |
+| `app.review_grade` | `{grade}` → 面板内评分（`0..3`/`again\|hard\|good\|easy`/`没记住\|还模糊\|已经记住`），自动进下一词 |
 | `app.state` | 进程/窗口/内存状态 |
 | `app.quit` | 退出 |
+
+**正文英文标注**（`underline`）：`core` = 高质量词（`votes ≥ ceil(0.8×max_votes)` = 338，
+即被足够多份词表收录，全库约 800 词）、`hit` = 词库命中的词标红下划线，
+`new` = 生词标，`off` = 关；默认 `core`。
+判定 `vocab_api.has_word(word, min_votes, min_level)`（含词形折叠），只标长度 4–32 的纯英文词；
+`rd.page_words` 一次取整页词矩形，按 `页:布局签名:模式:难度下限` 缓存。
+
+**难度下限**（`min_level`，默认 4.5）：太简单的词不画线。四档：
+`1.0 小学` / `4.5 高中`（默认）/ `6.0 大学`（四级 5.49 起，含六级、考研）/ `7.8 专业`（托福、雅思、专八），
+设置面板第 9 行「标注难度」`←→` 调；`0` = 不过滤（仅 Agent / 命令行，面板无此档）。
+词难度 = **收录该词的最易词表得分**
+（`lua/core/dict.lua` 的 `word_levels`，967 份词表按 `deck_difficulty` 打分后
+每词取最小，10,563 词索引 28.5 ms 建一次），低于下限算不命中。
+`new`（生词）模式不受下限影响——它标的是词库外的词，拿难度过滤语义相反。
+实测 Algorithms 第 42 页 `hit` 模式：不限 9263 红点 → 高中 4082 → 大学 427 → 专业 0。
+**待记忆（`vocab.memo` 里的词）永远标，改画红色短长方形**（词首 35%、最短 8px、
+厚 3px，不铺整词），不管当前模式是 `core` / `hit` / `new`——那是「还没记住、正在背」
+的词，翻到原文要一眼认出，又不把整行画满；
+memo 清单增减会让标注缓存（按 memo 条数）失效并重算。
+
+`app.capture` 走绘制层；`app.snapshot` 是重渲染拼像素、绕过绘制层，所以另外用
+`word_mark:paint_rgba` 把同样线条画进 RGBA 缓冲——两路必须一致。
 
 ### A.7 测试分层
 
