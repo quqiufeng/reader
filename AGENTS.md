@@ -347,10 +347,19 @@ a:read(count, opts)      a:turn(n, delay)   a:close()
 
 - 点按钮或按 `A` / `Enter` → 加入待记忆，按钮变「√ 已在待记忆（点此移除）」，再点移除。
 - `C` → toast 显示本页覆盖率（本页 N 词、认识 K、比例）。
-- 待记忆落在 `$READER_MEMO_FILE` 或 `~/.local/share/native-reader/vocab/memo.tsv`，
-  append-only TSV（`A/D` 两行式），与只读的 `vocab.rvd` 解耦：
-  `A<TAB>word<TAB>ts<TAB>book<TAB>page`，移除写 `D<TAB>word<TAB>ts<TAB>-<TAB>-`。
-  每条记录都带书名与页号（1 基），供后续复习队列跳回原文。
+- 待记忆**两层存储**（跟 `vocab.rvd` 同一套思路：真相在文本、读取走 mmap 二进制）：
+  - **journal（真相）**：`$READER_MEMO_FILE` 或 `~/.local/share/native-reader/vocab/memo.tsv`，
+    append-only TSV（`A/D` 两行式），与只读的 `vocab.rvd` 解耦：
+    `A<TAB>word<TAB>ts<TAB>book<TAB>page`，移除写 `D<TAB>word<TAB>ts<TAB>-<TAB>-`。
+    每条记录都带书名与页号（1 基），供复习队列跳回原文；后行覆盖前行。
+  - **快照（索引）**：同目录 `memo.bin`（`core/memo_bin.lua`），header 96 B 记
+    `nwords/nbuckets/nbooks/池大小/journal 的 inode 与 size+mtime`，后接 16 B 定长 entry
+    （`word_off/word_len/ts/book_id/page`）、开放寻址哈希桶（FNV-1a，零分配比较）、
+    字符串池（词 + intern 过的书名）。打开 = `mmap` 一次，`has()` 不解析 TSV 也不分配。
+  - **一致性**：journal 的 size/mtime 变了（外部追加、换文件）或快照坏（magic/version/
+    截断）→ 自动回放 journal 重建快照；写路径永远先追加 journal 再更新内存，
+    崩在两者之间只丢最后一行的索引，下次打开自愈。`MB.compact()` 可显式重建。
+  - 2000 词实测：`memo.bin` 64 KB，重开走快照 0.02 ms，回放 TSV 5.6 ms，`has()` 2.5 µs/次。
 - 命令行：`reader-agent vocab-memo [limit] [full]` / `vocab-memo-add <word>` /
   `vocab-memo-remove <word>` / `vocab-memo-toggle <word>` /
   `vocab-memo-stats` / `vocab-memo-export [path] [md|tsv|json]`。

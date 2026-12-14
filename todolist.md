@@ -634,6 +634,10 @@ vocab.detach
       —— 卡片只显示 单词 / 音标 / 中文释义 / 按钮，**不显示属于哪份词表**
 - [x] 「＋ 加入待记忆」按钮（`A` / `Enter` 同效）；再点移出，按钮状态自解释
 - [x] `vocab_memo.lua` 持久化：append-only TSV（`A`/`D` 两行式），带书名 + 页号
+- [x] **生词本改 binary + mmap**（和 `vocab.rvd` 同一套路）：`core/memo_bin.lua` 写
+      `memo.bin`（`MAGIC "RDRMEMO\0"`、header 96 B + 16 B entry + 哈希桶 + intern 池），
+      `vocab_memo` 保留 journal 为真相；journal size/mtime 变或快照坏 → 自动回放重建。
+      实测 2000 词：快照 64 KB，重开 0.02 ms（回放 TSV 5.6 ms），`has()` 2.5 µs；测试 +10 条断言
 - [x] **待记列表（复习队列的输入层）**：`vocab.memo.list{full=true}` 带释义、
       `order="asc"` 先来先背、`vocab.memo.stats` 概况、
       `vocab.memo.export{format=md|tsv|json}` 导出清单

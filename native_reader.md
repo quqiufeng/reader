@@ -827,6 +827,12 @@ return M
 | `app.state` | 进程/窗口/内存状态 |
 | `app.quit` | 退出 |
 
+**待记忆存储两层**（`lua/core/vocab_memo.lua` + `lua/core/memo_bin.lua`）：
+journal `memo.tsv` 是唯一真相（append-only `A`/`D` 行，带书名与页号），
+`memo.bin` 是 mmap 索引（`MAGIC "RDRMEMO\0"`，header 96 B + 16 B 定长 entry +
+开放寻址哈希桶 + intern 字符串池），header 里记 journal 的 size/mtime，
+变了或快照坏了就回放 journal 重建；`has()` 零分配、不解析 TSV。
+
 **正文英文标注**（`underline`）：`core` = 高质量词（`votes ≥ ceil(0.8×max_votes)` = 338，
 即被足够多份词表收录，全库约 800 词）、`hit` = 词库命中的词标红下划线，
 `new` = 生词标，`off` = 关；默认 `core`。
