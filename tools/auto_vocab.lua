@@ -425,6 +425,80 @@ check(jbody:find('"words"', 1, true) ~= nil and jbody:find('"def"', 1, true) ~= 
 check(AP.dispatch("vocab.memo.export", { path = "/nope/x.md" }).ok == false,
       "api: memo.export 坏路径报错")
 
+-- ---------------------------------------------------------------- 待记快照（binary + mmap）
+-- 生词本的读取路径走 memo.bin：header + entries(16B) + 哈希桶 + 池，
+-- 打开 = mmap 一次、has() 零分配；TSV 是 append-only 真相，快照过期就重建。
+-- 独立一份 journal，避免污染上面那条「先来先背」的断言。
+local MBN = require("core.memo_bin")
+local MEMO2 = TMP .. "/memo2.tsv"
+local SNAP = TMP .. "/memo2.bin"
+MB.set_path(MEMO2)
+check(MB.snapshot_path() == SNAP, "memo_bin: 快照路径随 journal 走", MB.snapshot_path())
+check(MB.count() == 0, "memo_bin: 新 journal 为空")
+check(MB.add({ word = "algorithm", book = "/books/a.pdf", page = 20 }).ok, "memo_bin: A 行")
+check(MB.add({ word = "cipher" }).ok, "memo_bin: 无出处也收")
+check(MB.add({ word = "zebra", book = "/books/b.pdf", page = 3 }).ok, "memo_bin: 第二本书")
+check(MB.add({ word = "zebra" }).added == false, "memo_bin: 重复加入幂等")
+
+local sf = io.open(SNAP, "rb")
+check(sf ~= nil, "memo_bin: 快照已落盘")
+local magic = sf and sf:read(8) or ""
+if sf then sf:close() end
+check(magic == "RDRMEMO\0", "memo_bin: magic", (magic:gsub("%z", "?")))
+check(MBN.ENTRY_SIZE == 16 and MBN.HEADER_SIZE == 96, "memo_bin: 定长结构",
+      MBN.ENTRY_SIZE .. "/" .. MBN.HEADER_SIZE)
+
+-- 走快照的读取视图：mmap + 零分配哈希
+local v0 = MBN.open(SNAP)
+check(v0 ~= nil and v0._mapped == true, "memo_bin: mmap 打开（零拷贝）", v0 and tostring(v0 and v0._mapped))
+check(v0 and v0.nwords == 3, "memo_bin: 词数一致", v0 and v0.nwords)
+check(MBN.has(v0, "algorithm") and not MBN.has(v0, "quixotic"), "memo_bin: 哈希查找")
+check(MBN.find(v0, "algorithm") == 0, "memo_bin: find 给 0 基下标")
+check(MBN.at(v0, 0).word == "algorithm", "memo_bin: 加入顺序即文件顺序", MBN.at(v0, 0).word)
+check(v0 and v0.nbooks == 2, "memo_bin: 书名 intern（2 本而不是 3 条）", v0 and v0.nbooks)
+check(v0 and MBN.at(v0, 2).book == "/books/b.pdf", "memo_bin: 出处还原")
+if v0 then MBN.close(v0) end
+
+-- journal 被外部追加（快照过期）→ 以 journal 为真相重建
+local jf2 = io.open(MEMO2, "ab")
+jf2:write(("A\tlexicon\t%d\t/books/c.pdf\t7\n"):format(os.time()))
+jf2:close()
+MB.set_path(MEMO2)
+check(MB.has("lexicon") and MB.count() == 4, "memo_bin: 快照过期按 TSV 重建", MB.count())
+
+-- 快照损坏（写坏 magic）→ 不能崩，仍然从 journal 自愈
+local cf = io.open(SNAP, "r+b")
+if cf then cf:write("XXXX"); cf:close() end
+check(MBN.open(SNAP) == nil, "memo_bin: 坏 magic 打不开")
+MB.set_path(MEMO2)
+check(MB.count() == 4 and MB.has("algorithm"), "memo_bin: 脏快照自愈", MB.count())
+local v2 = MBN.open(SNAP)
+check(v2 ~= nil, "memo_bin: 重建后快照可用")
+
+-- 记录顺序（先来先背）在重载后不变
+local ord = MBN.records(v2)
+check(#ord == 4 and ord[1].word == "algorithm" and ord[4].word == "lexicon",
+      "memo_bin: 重载后顺序稳定", ord[1] and ord[1].word .. "/" .. ord[#ord].word)
+if v2 then MBN.close(v2) end
+
+-- D 行删除后重建：条目消失、其余顺序不动
+check(MB.remove({ word = "cipher" }).removed == true, "memo_bin: D 行")
+MB.set_path(MEMO2)
+local v3 = MBN.open(SNAP)
+check(v3 and v3.nwords == 3 and not MBN.has(v3, "cipher"), "memo_bin: 删除后快照同步", v3 and v3.nwords)
+if v3 then MBN.close(v3) end
+
+-- compact()：显式以 journal 重建，条数不变
+local cok = MB.compact()
+check(cok.ok and cok.count == 3, "memo_bin: compact 幂等", cok.count)
+check(MB.dump()[1].word == "algorithm", "memo_bin: dump 全量按顺序")
+
+-- build 出来的内存视图不必落盘也能用（写不了盘时的兜底路径）
+local memv = MBN.build({ { word = "solo", ts = 1, book = "", page = 0 } }, { tsv_size = 0 })
+check(memv ~= nil and memv.nwords == 1 and MBN.has(memv, "solo")
+      and MBN.at(memv, 0).book == "", "memo_bin: 纯内存视图")
+
+MB.set_path(MEMO)   -- 回到上层那本，后面的 due 断言依赖它
 -- ---------------------------------------------------------------- 记忆调度
 -- memo 管「背哪些词」，review 管「今天背哪几个」：SM-2 变体 + append-only 日志。
 -- 时钟注入，断言全是确定的；日志一行一个结果状态，重载要能还原同一队列。
