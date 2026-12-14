@@ -173,6 +173,9 @@ local settings = {
     trans_backend = "auto",
     trans_api_key = "",
     trans_api_model = "deepseek-chat",
+    -- 英文词标注：off=关闭 / core=高质量词 / hit=词库命中 / new=生词
+    underline = "core",
+    min_level = 4.5,
 }
 for k, val in pairs(store.load(settings_file)) do settings[k] = val end
 if not THEMES[settings.theme] then settings.theme = "light" end
@@ -187,6 +190,16 @@ end
 settings.trans_api_url = nil
 settings.trans_api_key = settings.trans_api_key or ""
 settings.trans_api_model = settings.trans_api_model or "deepseek-chat"
+do
+    local WM = require("ui.word_mark")
+    local ok = false
+    for _, m in ipairs(WM.ORDER) do if m == settings.underline then ok = true end end
+    if not ok then settings.underline = "core" end
+    -- 难度下限：只接受 0..10 的数值，非法值回默认（高中以上）
+    local lv = tonumber(settings.min_level)
+    if not lv or lv < 0 or lv > 10 then lv = 4.5 end
+    settings.min_level = lv
+end
 
 -- 翻译后端按设置接入（API 未填 key 时 setup 内部会保持不可用）
 local trans_cfg_sync
@@ -242,7 +255,7 @@ local bm
 
 local st
 
-local wordbox
+local wordbox, wmark
 
 local rev        -- 复习面板（R）
 
@@ -470,6 +483,9 @@ v.render_into = function(idx, tw) return render:render_into(idx, tw) end
 v.load_page = function(n, keep) return render:load_page(n, keep) end
 
 local function draw_page()
+    -- 标注缓存键：布局签名 + 主题（换字号/主题页面内容变了，标记必须重算）
+    local wm_sig = tostring(v.content_sig_value) .. ":" .. tostring(settings.theme)
+        .. ":" .. tostring(settings.min_level)
     v.content.draw({
         sdl = sdl, ffi = ffi, ren = ren, W = W, H = H, S = S,
         set_color = set_color,
@@ -479,6 +495,13 @@ local function draw_page()
         txt_line_height = txt_line_height,
         chrome = chrome,
         header = header,
+        wordmarks = function(idx)
+            -- 双栏：右页是同一文档的下一页（双语时右页是译文，不标）
+            local ok = idx == R.page
+                or (v.p2 and not v.bil and idx == R.page + 1)
+            if not ok then return nil end
+            return wmark:marks(idx, wm_sig)
+        end,
     })
 end
 
@@ -513,6 +536,13 @@ wordbox = require("ui.wordbox").new({
     get_fonts = function() return f_body, f_title, f_page end,
     utf8_chars = utf8_chars,
     show_toast = function(text, secs) v.show_toast(text, secs) end,
+})
+
+-- 英文词标注（红色下划线）：判定 + 缓存，绘制在 ui/content.lua
+wmark = require("ui.word_mark").new({
+    rd = rd,
+    get_reader = function() return R end,
+    get_settings = function() return settings end,
 })
 
 rev = require("ui.review").new({
@@ -834,6 +864,11 @@ local screenshot = require("ui.screenshot").new({
     get_book = function() return R.book end,
     get_theme = function() return theme end,
     invert_rgba = function(pixels, w, h, stride) invert_rgba(pixels, w, h, stride) end,
+    -- 截图走「重渲染 + 拼像素」，英文词标注得自己画进缓冲
+    paint_marks = function(pixels, w, h, stride, idx)
+        wmark:paint_rgba(pixels, w, h, stride, idx,
+            tostring(v.content_sig_value) .. ":" .. tostring(settings.theme))
+    end,
     draw = function() draw() end,
     show_toast = function(text, secs) v.show_toast(text, secs) end,
 })
@@ -858,6 +893,8 @@ local input = require("ui.input").new({
     v = v, sdl = sdl, rd = rd, S = S, header = header,
     browser = browser, toc = toc, bm = bm, st = st, lib = lib,
     wordbox = wordbox, rev = rev,
+    settings = settings,
+    apply_settings = function() apply_settings() end,
     get_page = function() return R.page end,
     get_tex_h = function() return v.tex_h end,
     get_is_txt = function() return R.is_txt end,

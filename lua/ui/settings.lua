@@ -13,7 +13,17 @@ local BACKEND_NAMES = { ["auto"] = "本机优先", ["local"] = "只本机",
 -- 文本行（API Key / 模型）可现场编辑：Enter 或 → 进入，Esc 取消。
 -- API 地址写死在 lua/ffi/api.lua 的 ENDPOINT，面板里不给改，免得手误。
 local TEXT_ROWS = { [6] = "trans_api_key", [7] = "trans_api_model" }
-local ROW_COUNT = 7
+local ROW_COUNT = 9
+-- 行数上限对外暴露：remote 的 row 钳位要用它，别再写死 4
+M.ROW_COUNT = ROW_COUNT
+
+-- 英文词标注：off / core(高质量词) / hit(词库命中) / new(生词)
+-- 单一真源在 ui.word_mark，这里只做显示与循环
+local WM = require("ui.word_mark")
+local UNDERLINE_ORDER = WM.ORDER
+local UNDERLINE_NAMES = WM.NAMES
+-- 难度下限：0(不限) → 小学 → 初中 → 高中 → 四级六级 → 考研 → 托福雅思 → 专八
+local LEVEL_ORDER = WM.LEVEL_ORDER
 
 local function mask(key)
     key = key or ""
@@ -22,9 +32,11 @@ local function mask(key)
 end
 
 local function cycle(list, value, delta)
-    local idx = 1
+    local idx, best = 1, math.huge
     for i, x in ipairs(list) do
-        if x == value then idx = i end
+        if x == value then idx = i; best = 0; break end
+        local d = math.abs(x - (tonumber(value) or x))
+        if d < best then idx, best = i, d end
     end
     idx = ((idx - 1 + delta) % #list) + 1
     return list[idx]
@@ -86,6 +98,8 @@ function M:rows()
         "翻译后端  " .. be,
         "API Key   " .. textval(6, mask(s.trans_api_key), "(未填)"),
         "模型      " .. textval(7, s.trans_api_model, "deepseek-chat"),
+        "英文标注  " .. (UNDERLINE_NAMES[s.underline or "core"] or "高质量词"),
+        "标注难度  " .. WM.level_name(tonumber(s.min_level) or WM.LEVEL_DEFAULT) .. "以上",
     }
 end
 
@@ -152,11 +166,18 @@ function M:adjust(delta)
         s.margin = cycle(themes.MARGIN_ORDER, s.margin, delta)
     elseif self.selected == 5 then
         s.trans_backend = cycle(BACKENDS, s.trans_backend or "auto", delta)
+    elseif self.selected == 8 then
+        s.underline = cycle(UNDERLINE_ORDER, s.underline or "core", delta)
+    elseif self.selected == 9 then
+        s.min_level = cycle(LEVEL_ORDER, tonumber(s.min_level) or WM.LEVEL_DEFAULT, delta)
     elseif TEXT_ROWS[self.selected] then
         self:begin_edit(self.selected)
         return
     end
-    if self.selected >= 2 then ctx.v.pending_layout = ctx.v.reflow end
+    -- 标注只影响绘制，不需要重排
+    if self.selected >= 2 and self.selected ~= 8 and self.selected ~= 9 then
+        ctx.v.pending_layout = ctx.v.reflow
+    end
     ctx.apply()
 end
 

@@ -13,6 +13,8 @@ function M:settings()
         font_size = s.font_size,
         line_factor = s.line_factor,
         margin = s.margin,
+        underline = s.underline or "core",
+        min_level = tonumber(s.min_level) or 4.5,
     }
 end
 
@@ -215,7 +217,8 @@ function M:extra(fn, args)
         st:show()
         local row = tonumber(args.row or args.selected)
         if row then
-            st.selected = math.max(1, math.min(4, row))
+            local maxrow = st.ROW_COUNT or #st:rows()
+            st.selected = math.max(1, math.min(maxrow, row))
             st:rebuild()
         end
         return { ok = true, open = true, selected = st.selected, settings = self:settings() }
@@ -223,7 +226,8 @@ function M:extra(fn, args)
         if not st.open then st:show() end
         local row = tonumber(args.row or args.selected)
         if row then
-            st.selected = math.max(1, math.min(4, row))
+            local maxrow = st.ROW_COUNT or #st:rows()
+            st.selected = math.max(1, math.min(maxrow, row))
             st:rebuild()
         end
         st:adjust(tonumber(args.delta) or 1)
@@ -360,6 +364,17 @@ function M:call(fn, args)
         if args.font_size then s.font_size = tonumber(args.font_size) or s.font_size end
         if args.line_factor then s.line_factor = tonumber(args.line_factor) or s.line_factor end
         if args.margin then s.margin = tonumber(args.margin) or s.margin end
+        -- 英文词标注：off / core（高质量词）/ hit（词库命中）/ new（生词）
+        -- 只影响绘制，不重排
+        local WM = require("ui.word_mark")
+        for _, m in ipairs(WM.ORDER) do
+            if args.underline == m then s.underline = m end
+        end
+        -- 标注难度下限（0 = 不限，1.0–10.0 = 只标该难度以上的词）
+        if args.min_level ~= nil then
+            local lv = tonumber(args.min_level)
+            if lv and lv >= 0 and lv <= 10 then s.min_level = lv end
+        end
         if not ctx.validate_theme(s.theme) then s.theme = "light" end
         if args.font_size or args.line_factor or args.margin then
             v.pending_layout = v.reflow

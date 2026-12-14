@@ -1072,6 +1072,86 @@ int rd_word_at(void *handle, int page_no, float nx, float ny,
     return found;
 }
 
+/* ---------------------------------------------------------------- 整页分词
+ * 把整页的英文词连同归一化矩形吐出来，供「词库命中加红色下划线」用。
+ * 每行：x0\ty0\tx1\t y1\tword（坐标相对页面 bounds，与 rd_word_at 同一口径）。
+ * 只收连续的 rd_is_word_char 串（去掉首尾连字符/撇号），长度 ≥ 2 才出。 */
+char *rd_page_words(void *handle, int page_no)
+{
+    rd_doc *h = (rd_doc *)handle;
+    if (!h || !h->doc) return NULL;
+
+    fz_page *page = NULL;
+    fz_stext_page *text = NULL;
+    char *buf = NULL;
+    size_t len = 0, cap = 0;
+    int cc[RD_WORD_MAX];
+    fz_rect cr[RD_WORD_MAX];
+
+    fz_var(page);
+    fz_var(text);
+
+    fz_try(h->ctx) {
+        page = fz_load_page(h->ctx, h->doc, page_no);
+        fz_rect pb = fz_bound_page(h->ctx, page);
+        float pw = pb.x1 - pb.x0, ph = pb.y1 - pb.y0;
+        if (pw <= 0 || ph <= 0)
+            fz_throw(h->ctx, FZ_ERROR_GENERIC, "empty page bounds");
+
+        text = fz_new_stext_page_from_page(h->ctx, page, NULL);
+        for (fz_stext_block *b = text->first_block; b; b = b->next) {
+            if (b->type != FZ_STEXT_BLOCK_TEXT) continue;
+            for (fz_stext_line *line = b->u.t.first_line; line; line = line->next) {
+                int n = 0;
+                for (fz_stext_char *ch = line->first_char; ch; ch = ch->next) {
+                    if (n < RD_WORD_MAX) {
+                        cc[n] = ch->c;
+                        cr[n] = fz_rect_from_quad(ch->quad);
+                    }
+                    n++;
+                }
+                if (n > RD_WORD_MAX) n = RD_WORD_MAX;
+
+                int i = 0;
+                while (i < n) {
+                    if (!rd_is_word_char(cc[i])) { i++; continue; }
+                    int lo = i, hi = i;
+                    while (hi + 1 < n && rd_is_word_char(cc[hi + 1])) hi++;
+                    i = hi + 1;
+                    while (lo <= hi && (cc[lo] == '-' || cc[lo] == '\'')) lo++;
+                    while (hi >= lo && (cc[hi] == '-' || cc[hi] == '\'')) hi--;
+                    if (hi - lo + 1 < 2) continue;
+
+                    char word[RD_WORD_MAX + 1];
+                    int wl = 0;
+                    fz_rect ub = cr[lo];
+                    for (int k = lo; k <= hi; k++) {
+                        wl = rd_utf8_put(word, (int)sizeof(word), wl, cc[k]);
+                        ub = fz_union_rect(ub, cr[k]);
+                    }
+                    word[wl] = 0;
+
+                    char row[512];
+                    snprintf(row, sizeof(row), "%.6f\t%.6f\t%.6f\t%.6f\t%s\n",
+                             (ub.x0 - pb.x0) / pw, (ub.y0 - pb.y0) / ph,
+                             (ub.x1 - pb.x0) / pw, (ub.y1 - pb.y0) / ph, word);
+                    buf_append(&buf, &len, &cap, row);
+                }
+            }
+        }
+    }
+    fz_catch(h->ctx) {
+    }
+
+    if (text) fz_drop_stext_page(h->ctx, text);
+    if (page) fz_drop_page(h->ctx, page);
+    if (!buf) {
+        buf = (char *)malloc(1);
+        if (buf) buf[0] = 0;
+    }
+    return buf;
+}
+
 char *rd_page_links(void *handle, int page_no)
 {
     rd_doc *h = (rd_doc *)handle;

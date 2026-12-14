@@ -28,6 +28,7 @@ char *rd_toc(void *handle);
 char *rd_page_text(void *handle, int page);
 char *rd_list_dir(const char *path);
 char *rd_page_fonts(void *handle, int page);
+char *rd_page_words(void *handle, int page);
 char *rd_page_links(void *handle, int page);
 char *rd_page_images(void *handle, int page);
 int   rd_render_region(void *handle, int page, float x0, float y0, float x1, float y1,
@@ -185,6 +186,25 @@ end
 
 function M.save_png(path, w, h, pixels)
     return lib.rd_save_png(path, w, h, pixels)
+end
+
+-- 整页分词：{ {word=, x0=, y0=, x1=, y1=}, ... }（归一化坐标）
+function M.page_words(h, page)
+    local p = lib.rd_page_words(h, page)
+    if p == nil then return {} end
+    local s = ffi.string(p)
+    lib.rd_free(p)
+    local out = {}
+    for line in s:gmatch("[^\n]+") do
+        local x0, y0, x1, y1, w = line:match("^([%d%.%-]+)\t([%d%.%-]+)\t([%d%.%-]+)\t([%d%.%-]+)\t(.*)$")
+        if w then
+            out[#out + 1] = {
+                word = w, x0 = tonumber(x0), y0 = tonumber(y0),
+                x1 = tonumber(x1), y1 = tonumber(y1),
+            }
+        end
+    end
+    return out
 end
 
 function M.page_links(h, page)

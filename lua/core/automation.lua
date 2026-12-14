@@ -197,6 +197,8 @@ function M:handle(line)
             scope = jget(line, "scope"),
             note = jget(line, "note"),
             theme = jget(line, "theme"),
+            underline = jget(line, "underline"),
+            min_level = jgetfloat(line, "min_level"),
             page = jgetnum(line, "page"),
             chapter = jgetnum(line, "chapter"),
             index = jgetnum(line, "index"),

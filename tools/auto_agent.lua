@@ -44,6 +44,30 @@ local bms = a:bookmarks()
 check(bms and bms.bookmarks and #bms.bookmarks > 0, "bookmark.list")
 a:bookmarkRemove(1)
 
+-- 标注模式：四值经 socket 白名单往返（漏字段会静默变 nil）
+for _, mode in ipairs({ "off", "core", "hit", "new" }) do
+    local r = a:setSettings({ underline = mode })
+    local got = (a:settings() or {}).settings or {}
+    check(r and r.ok and got.underline == mode, "settings.set underline=" .. mode)
+end
+-- 非法值不生效（保留 core 默认）
+a:setSettings({ underline = "bogus" })
+check(((a:settings() or {}).settings or {}).underline == "new", "settings.set underline rejects bogus")
+a:setSettings({ underline = "core" })
+
+-- 标注难度下限：数值经 socket 白名单往返（浮点必须走 jgetfloat，jgetnum 会把 4.5 读成 4）
+for _, lv in ipairs({ 0, 4.5, 6, 7.8 }) do
+    local r = a:setSettings({ min_level = lv })
+    local got = ((a:settings() or {}).settings or {}).min_level
+    check(r and r.ok and math.abs((got or -1) - lv) < 1e-6,
+        string.format("settings.set min_level=%.1f (got %s)", lv, tostring(got)))
+end
+a:setSettings({ min_level = 11 })
+check(((a:settings() or {}).settings or {}).min_level == 7.8, "settings.set min_level rejects >10")
+a:setSettings({ min_level = -1 })
+check(((a:settings() or {}).settings or {}).min_level == 7.8, "settings.set min_level rejects <0")
+a:setSettings({ min_level = 4.5 })
+
 local set = a:setSettings({ theme = "moon" })
 check(set and set.ok, "settings.set")
 set = a:setSettings({ theme = "indigo" })
@@ -107,8 +131,12 @@ if vt and vt.ok then
     local mf = a:vocabMemoList(5, { full = true })
     check(mf and mf.ok and mf.enriched == true, "vocab.memo.list full 经 socket",
           mf and tostring(mf.note))
-    local w1 = mf and mf.words and mf.words[1]
-    check(w1 and w1.word == "algorithm" and (w1.def or "") ~= "" and w1.page == 7,
+    -- 别认死 words[1]：生词本按加入时间倒序，同一次运行里后面还会加词
+    local w1
+    for _, it in ipairs(mf and mf.words or {}) do
+        if it.word == "algorithm" then w1 = it break end
+    end
+    check(w1 and (w1.def or "") ~= "" and w1.page == 7,
           "vocab.memo.list full 带释义与出处", w1 and w1.def)
     local ma = a:call("vocab.memo.list", { order = "asc", limit = 1 })
     check(ma and ma.ok and #ma.words == 1, "vocab.memo.list order/limit 经 socket")

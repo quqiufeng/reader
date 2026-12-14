@@ -20,10 +20,12 @@ function M.save_settings(path, s)
     if not f then return false end
     f:write(string.format(
         "return {theme=%q,font_size=%d,line_factor=%.1f,margin=%d,"
-        .. "trans_backend=%q,trans_api_key=%q,trans_api_model=%q}\n",
+        .. "trans_backend=%q,trans_api_key=%q,trans_api_model=%q,underline=%q,min_level=%.2f}\n",
         s.theme, s.font_size, s.line_factor, s.margin,
         s.trans_backend or "auto",
-        s.trans_api_key or "", s.trans_api_model or ""))
+        s.trans_api_key or "", s.trans_api_model or "",
+        s.underline or "core",
+        tonumber(s.min_level) or 4.5))
     f:close()
     local ok = os.rename(tmp, path)
     if ok then ffi.C.chmod(path, 0x180) end -- 0600

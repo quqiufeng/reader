@@ -55,6 +55,9 @@ function M:save_content(path)
     -- 右栏永远与屏幕上看到的不是一回事。
     local bil_doc = v.bil and v.p2_doc or nil
 
+    -- 英文词标注要画进像素里（截图不经过 SDL 绘制层）
+    local paint = ctx.paint_marks
+
     local function shot(idx, target_w)
         if not target_w or target_w <= 0 then return nil end
         local pw = rd.page_size(doc, idx)
@@ -65,6 +68,7 @@ function M:save_content(path)
         if settings.theme == "dark" then
             ctx.invert_rgba(pixels, w, h, stride or (w * 4))
         end
+        if paint then paint(pixels, w, h, stride or (w * 4), idx) end
         return pixels, w, h
     end
 
@@ -79,6 +83,7 @@ function M:save_content(path)
             if b and settings.theme == "dark" then
                 ctx.invert_rgba(b, bw, bh, bw * 4)
             end
+            if b and paint then paint(b, bw, bh, bw * 4, 0) end
         end
     elseif v.p2 then
         b, bw, bh = shot(page + 1, v.p2w)

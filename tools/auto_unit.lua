@@ -206,5 +206,223 @@ do
     end
 end
 
+-- ui.word_mark: 词形过滤 + hit/new 两种模式 + 缓存
+do
+    local WM = require("ui.word_mark")
+    check(WM.is_plain("algorithm") == true, "word_mark plain ascii")
+    check(WM.is_plain("well-known") == true, "word_mark allows hyphen")
+    check(WM.is_plain("don't") == true, "word_mark allows apostrophe")
+    check(WM.is_plain("算法") == false, "word_mark rejects cjk")
+    check(WM.is_plain("2010") == false, "word_mark rejects digits")
+    check(WM.is_plain("-") == false, "word_mark rejects bare hyphen")
+    check(WM.is_plain("is") == false, "word_mark skips short words")
+
+    local calls = 0
+    -- 票数门槛：known=400（够 core）、plain=50（只算 hit）
+    local votes = { known = 400, plain = 50 }
+    local fake_api = {
+        has_word = function(w, min_votes)
+            calls = calls + 1
+            local v = votes[w]
+            if not v then return false end
+            return v >= (min_votes or 0)
+        end,
+        core_votes = function(ratio)
+            -- 本库最强收录度 422，0.8 → 338
+            return math.ceil(422 * (ratio or 0.8))
+        end,
+    }
+    local fake_rd = {
+        page_words = function(_, page)
+            if page ~= 3 then return {} end
+            return {
+                { x0 = 1, y0 = 2, x1 = 30, y1 = 4, word = "known" },
+                { x0 = 5, y0 = 6, x1 = 40, y1 = 8, word = "plain" },
+                { x0 = 9, y0 = 6, x1 = 40, y1 = 8, word = "unknown" },
+                { x0 = 5, y0 = 9, x1 = 20, y1 = 11, word = "算法" },
+                { x0 = 5, y0 = 12, x1 = 20, y1 = 14, word = "is" },
+            }
+        end,
+    }
+    local mode = "hit"
+    local wm = WM.new({
+        api = fake_api,
+        rd = fake_rd,
+        get_reader = function() return { doc = {}, is_txt = false } end,
+        get_settings = function() return { underline = mode } end,
+    })
+    local m = wm:marks(3, "sig")
+    -- known + plain 两个都在词库里，cjk/is 被过滤
+    check(#m == 2 and m[1].x0 == 1 and m[2].x0 == 5, "word_mark hit keeps known+plain")
+    check(calls == 3, "word_mark skips non-plain token (" .. calls .. ")")
+    local again = wm:marks(3, "sig")
+    check(again == m and calls == 3, "word_mark caches by page:sig")
+
+    mode = "new"
+    local m2 = wm:marks(3, "sig:new")
+    check(#m2 == 1 and m2[1].x0 == 9 and m2[1].x1 == 40, "word_mark new keeps unknown")
+
+    -- core：只要票数 ≥ ceil(0.8×422)=338 的词 → known(400) 命中，plain(50) 不够
+    mode = "core"
+    local m3 = wm:marks(3, "sig:core")
+    check(#m3 == 1 and m3[1].x0 == 1 and m3[1].x1 == 30, "word_mark core keeps high-vote only")
+
+    -- 待记忆（没记住）的词：任何模式下都标，并带 memo=true → 绘制层画红色短长方形
+    local memo_words, memo_n = {}, 0
+    local fake_memo = {
+        count = function() return memo_n end,
+        has = function(w) return memo_words[w] == true end,
+    }
+    local function mk(mode, api_mod)
+        return WM.new({
+            api = api_mod or fake_api, rd = fake_rd, memo = fake_memo,
+            get_reader = function() return { doc = {}, is_txt = false } end,
+            get_settings = function() return { underline = mode } end,
+        })
+    end
+    memo_words.unknown, memo_n = true, 1
+    local wm2 = mk("core")
+    local m4 = wm2:marks(3, "sig:memo")
+    -- unknown 票数不够 core，但在待记忆里 → 仍然标，并且 memo=true
+    local found
+    for _, x in ipairs(m4 or {}) do if x.memo then found = x end end
+    check(found ~= nil, "word_mark memo word always marked")
+    check(#m4 == 2, "word_mark memo adds to core marks (" .. tostring(#m4) .. ")")
+
+    -- memo 清单变化 → 缓存失效（不用换 sig 也能重算）
+    memo_words.unknown, memo_n = false, 0
+    local m5 = wm2:marks(3, "sig:memo")
+    check(#m5 == 1 and m5[1].memo == nil, "word_mark memo removal invalidates cache")
+
+    -- 生词模式下已在待记忆的词仍然加粗（不是普通线）
+    memo_words.plain, memo_n = true, 1
+    local m6 = mk("new"):marks(3, "sig:newmemo")
+    local bold = 0
+    for _, x in ipairs(m6 or {}) do if x.memo then bold = bold + 1 end end
+    check(bold == 1, "word_mark new mode keeps memo bar (" .. bold .. ")")
+
+    -- 短长方形：memo 词只画词首一小段（35%），普通词仍铺满整词
+    do
+        local ffi = require("ffi")
+        -- 归一化坐标的假页：known 0.05–0.30（宽 100px），plain 0.40–0.70（宽 120px）
+        local rd2 = {
+            page_words = function(_, page)
+                if page ~= 3 then return {} end
+                return {
+                    { x0 = 0.05, y0 = 0.02, x1 = 0.30, y1 = 0.10, word = "known" },
+                    { x0 = 0.40, y0 = 0.02, x1 = 0.70, y1 = 0.20, word = "plain" },
+                }
+            end,
+        }
+        memo_words.plain, memo_n = true, 1
+        local w, h = 400, 100
+        local buf = ffi.new("uint8_t[?]", w * h * 4)
+        local wm3 = WM.new({
+            api = fake_api, rd = rd2, memo = fake_memo,
+            get_reader = function() return { doc = {}, is_txt = false } end,
+            get_settings = function() return { underline = "hit" } end,
+        })
+        wm3:paint_rgba(buf, w, h, w * 4, 3, "sig:bar")
+        local px = ffi.cast("uint8_t *", buf)
+        local function span(y)
+            local first, last = nil, nil
+            for x = 0, w - 1 do
+                local o = y * w * 4 + x * 4
+                if px[o] == 226 and px[o + 1] == 58 then
+                    first = first or x
+                    last = x
+                end
+            end
+            if not first then return 0, nil, nil end
+            return last - first + 1, first, last
+        end
+        local kw = span(10)          -- known: y1=0.10 → 第 10 行
+        local pw = span(20)          -- plain(memo): y1=0.20 → 第 20 行
+        check(kw == 100, "paint_rgba normal mark spans whole word (" .. kw .. ")")
+        check(pw == 42, "paint_rgba memo mark is short bar (" .. pw .. ")")
+        -- 短块更厚（3px）：正下方第 21、22 行还有红
+        check(span(21) > 0 and span(22) > 0, "paint_rgba memo mark is thicker")
+        check(span(11) == 0, "paint_rgba normal mark stays 1px")
+        memo_words.plain, memo_n = false, 0
+    end
+
+    -- 词库没挂（core_votes 缺失）→ 整页不标，不崩
+    local nocore = WM.new({
+        api = { has_word = function() return true end },
+        rd = fake_rd,
+        get_reader = function() return { doc = {}, is_txt = false } end,
+        get_settings = function() return { underline = "core" } end,
+    })
+    check(nocore:marks(3, "sig") == nil, "word_mark core without vocab draws nothing")
+
+    mode = "off"
+    check(wm:marks(3, "sig:off") == nil, "word_mark off draws nothing")
+
+    mode = "hit"
+    check(wm:marks(9, "sig:9") == nil, "word_mark empty page is nil")
+
+    local txt = WM.new({
+        api = fake_api, rd = fake_rd,
+        get_reader = function() return { doc = {}, is_txt = true } end,
+        get_settings = function() return { underline = "hit" } end,
+    })
+    check(txt:marks(3, "sig") == nil, "word_mark skips txt docs")
+
+    -- 难度下限（settings.min_level）：太简单的词不标。
+    -- 假词库：known 难度 5.4（算法）、plain 难度 3.0（初中课本词）
+    check(WM.level_name(4.5) == "高中", "word_mark level name high school")
+    check(WM.level_name(0) == "不限", "word_mark level name unlimited")
+    check(#WM.LEVEL_ORDER == 4 and WM.LEVEL_DEFAULT == 4.5, "word_mark level defaults")
+    -- 四档口径：小学 / 高中 / 大学 / 专业
+    check(WM.level_name(1.0) == "小学" and WM.level_name(4.5) == "高中"
+        and WM.level_name(6.0) == "大学" and WM.level_name(7.8) == "专业",
+        "word_mark level names are the four bands")
+    do
+        local lv = { known = 5.4, plain = 3.0, easy = 2.0 }
+        local fapi = {
+            has_word = function(w, min_votes, min_level)
+                local v = votes[w]
+                if not v then return false end
+                if min_votes and min_votes > 0 and v < min_votes then return false end
+                local l = lv[w]
+                if min_level and min_level > 0 and l and l < min_level then return false end
+                return true
+            end,
+            core_votes = function() return 1 end,
+        }
+        local st = { underline = "hit", min_level = 4.5 }
+        local lvwm = WM.new({
+            api = fapi, rd = fake_rd,
+            get_reader = function() return { doc = {}, is_txt = false } end,
+            get_settings = function() return st end,
+            memo = false,
+        })
+        check(math.abs(lvwm:min_level() - 4.5) < 1e-9, "word_mark min_level from settings")
+        local ml = lvwm:marks(3, "sig:lv") or {}
+        local x0 = {}
+        for _, x in ipairs(ml) do x0[#x0 + 1] = x.x0 end
+        -- plain(3.0) 低于 4.5 被挡掉，只剩 known(5.4)
+        check(#ml == 1 and x0[1] == 1, "word_mark drops words below min_level (" .. #ml .. ")")
+        -- 下限放宽到 0 → 两个都标
+        st.min_level = 0
+        local ml0 = lvwm:marks(3, "sig:lv0") or {}
+        check(#ml0 == 2, "word_mark min_level=0 keeps all (" .. #ml0 .. ")")
+        -- 非法值夹回默认（高中）
+        st.min_level = 99
+        check(math.abs(lvwm:min_level() - 10) < 1e-9, "word_mark min_level clamps high")
+        st.min_level = -3
+        check(lvwm:min_level() == 0, "word_mark min_level clamps low")
+        st.min_level = "abc"
+        check(math.abs(lvwm:min_level() - WM.LEVEL_DEFAULT) < 1e-9,
+            "word_mark min_level falls back to default")
+        -- 生词模式不受难度下限影响（标的是词库外的词）
+        st.min_level, st.underline = 9.0, "new"
+        local mn = lvwm:marks(3, "sig:lvnew") or {}
+        local unk = 0
+        for _, x in ipairs(mn) do if x.x0 == 9 then unk = unk + 1 end end
+        check(unk == 1, "word_mark new mode ignores min_level (" .. unk .. ")")
+    end
+end
+
 print(string.format("[unit] %d ok, %d fail", ok, fail))
 os.exit(fail == 0 and 0 or 1)

@@ -1,6 +1,14 @@
 -- 内容页绘制：PDF/EPUB/MOBI/AZW3/TXT。只读 ctx，不负责 layout/事件。
 local M = {}
 
+-- 英文词标注的线色（主题里没有强调色，直接给一个在纸色/暗底上都看得见的红）
+local MARK_INK = { 226, 58, 58, 200 }
+
+-- 待记忆（还没记住）的词不用整词下划线，改画一个红色**短长方形**：
+-- 只占词首 35%（最短 8px）、厚 3px，像卡在词下面的小标记，不铺满整词。
+-- 与 ui/word_mark.lua 的 paint_rgba 必须同参，否则截图和屏幕不一致。
+local MEMO_BAR, MEMO_MIN_W, MEMO_THICK = 0.35, 8, 3
+
 function M.draw(c)
     local sdl, ffi, ren = c.sdl, c.ffi, c.ren
     local set_color = c.set_color
@@ -52,6 +60,31 @@ function M.draw(c)
         end
 
         local framed = v.p2 ~= nil
+        local marks_for = c.wordmarks
+        local function draw_marks(dst, index)
+            if not marks_for then return end
+            local marks = marks_for(index)
+            if not marks then return end
+            set_color(MARK_INK)
+            local lh = math.max(1, math.floor(dst.h / 900))
+            for i = 1, #marks do
+                local m = marks[i]
+                local r = ffi.new("SDL_Rect")
+                local full = math.max(2, math.floor((m.x1 - m.x0) * dst.w))
+                r.x = math.floor(dst.x + m.x0 * dst.w)
+                r.y = math.floor(dst.y + m.y1 * dst.h)
+                if m.memo then
+                    -- 待记忆的词：红色短长方形（词首一小段，比整词下划线好认）
+                    r.w = math.max(MEMO_MIN_W, math.floor(full * MEMO_BAR))
+                    r.h = math.max(MEMO_THICK, lh * MEMO_THICK)
+                else
+                    r.w = full
+                    r.h = lh
+                end
+                sdl.render_fill_rect(ren, r)
+            end
+        end
+
         local function draw_one(t, tw, th, x, index)
             if not t then return end
             local dst = ffi.new("SDL_Rect")
@@ -71,6 +104,7 @@ function M.draw(c)
             end
 
             sdl.render_copy(ren, t, nil, dst)
+            draw_marks(dst, index)
 
             if framed then
                 set_color(theme.line)

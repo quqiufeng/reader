@@ -35,11 +35,17 @@ if command -v openbox >/dev/null 2>&1; then
     sleep 1
 fi
 
-mkdir -p "$TMP/data"
+mkdir -p "$TMP/data/vocab"
+# 生词本 / 复习日志走 $HOME 而不是 XDG_DATA_HOME，必须显式指向临时目录，
+# 否则回归会把测试词写进用户真实数据（曾把 algorithm 挤掉 → 偶发 FAIL）
+export READER_MEMO_FILE="$TMP/data/vocab/memo.tsv"
+export READER_REVIEW_FILE="$TMP/data/vocab/review.tsv"
 (
     cd "$ROOT"
     DISPLAY="$DISPLAY_NUM" \
     XDG_DATA_HOME="$TMP/data" \
+    READER_MEMO_FILE="$READER_MEMO_FILE" \
+    READER_REVIEW_FILE="$READER_REVIEW_FILE" \
     READER_AUTOMATION_SOCK="$SOCK" \
     LD_LIBRARY_PATH="$ROOT/lib:/opt/mupdf/build/shared-release:${LD_LIBRARY_PATH:-}" \
     "$BUILD/native-reader" >"$TMP/app.log" 2>&1
