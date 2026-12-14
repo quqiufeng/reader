@@ -1,11 +1,11 @@
--- 复习面板（R）：把今天该背的词过一遍，四档评分，直到全部通过。
+-- 复习面板（R）：把今天该背的词过一遍，三档反馈，直到全部通过。
 --
 -- 数据在 core.vocab_api 的 session 层（会话状态挂在那边，关面板不丢进度）：
 --   session{}        开一轮，返回当前词 + 进度
 --   session_grade{}  评分（again 的词本轮结束再问一次）→ 下一个词
 --   session_next{}   跳过当前词（不评分）
 --
--- 面板只负责三件事：把词画清楚（词 / 音标 / 释义 / 出处）、把四档按钮
+-- 面板只负责三件事：把词画清楚（词 / 音标 / 释义 / 出处）、把三档按钮
 -- 摆出来、把进度说清楚。不查词、不算间隔 —— 那是词库与调度的活。
 local ffi = require("ffi")
 local txt = require("ui.txt")
@@ -22,12 +22,16 @@ local function api()
     return ok and m or nil
 end
 
--- 四档：按钮文案 / 评分值 / 说明（评分后 toast 里给的预计间隔另算）
+-- 三档反馈（人只会分这三种，再细分按钮就没人看）：
+--   没记住 → 忘得干净，10 分钟后本轮再来一次，ease 降档
+--   还模糊 → 有点印象，当天再考一次（新词）/ 间隔只涨 1.2 倍（老词）
+--   已经记住 → 按 SM-2 正常推进（1 → 6 → ×ease）
+-- 评分结果直接改这个词的 interval / ease / lapses，也就是记忆曲线上的权重；
+-- 下次取词按 worth() 排序，权重变了队列顺序自然就变。
 local GRADES = {
-    { key = "1", name = "忘记", grade = "again", hint = "10 分钟后再来" },
-    { key = "2", name = "模糊", grade = "hard", hint = "间隔 ×1.2" },
-    { key = "3", name = "认识", grade = "good", hint = "正常间隔" },
-    { key = "4", name = "简单", grade = "easy", hint = "拉长间隔" },
+    { key = "1", name = "没记住", grade = "again", hint = "10 分钟后再来" },
+    { key = "2", name = "还模糊", grade = "hard", hint = "当天再考一次 / 间隔 ×1.2" },
+    { key = "3", name = "已经记住", grade = "good", hint = "按间隔推进" },
 }
 M.GRADES = GRADES
 
@@ -153,7 +157,7 @@ function M:build()
     -- 评分结果的短反馈（上一词）：一眼看到「这一档给了多久」
     if self.flash then add(self.flash, f_page, theme.muted, px(8, s)) end
 
-    add("1 忘记 · 2 模糊 · 3 认识 · 4 简单 · 空格跳过 · G 回到原文 · Esc 关闭",
+    add("1 没记住 · 2 还模糊 · 3 已经记住   |   空格跳过 · G 回到原文 · Esc 关闭",
         f_page, theme.muted, px(14, s))
 
     self.lines, self.w = lines, cw
@@ -166,10 +170,11 @@ function M:build()
     self.x = math.floor((W - cw) / 2)
     self.y = math.floor((H - bh) / 2)
 
-    local bw = math.floor((cw - pad * 2 - px(12, s) * 3) / 4)
+    local nbtn = #GRADES
+    local bw = math.floor((cw - pad * 2 - px(12, s) * (nbtn - 1)) / nbtn)
     local by = self.y + body_h + px(8, s)
     self.btns = {}
-    for i = 1, 4 do
+    for i = 1, nbtn do
         self.btns[i] = {
             x = self.x + pad + (i - 1) * (bw + px(12, s)),
             y = by, w = bw, h = btn_h, i = i,
@@ -219,10 +224,18 @@ function M:grade(g)
     self.flash = nil
     if res.graded then
         local gd = res.graded
-        local iv = tonumber(gd.due_in_days) or 0
-        local when = iv < 1 and "10 分钟后" or (iv < 2 and "明天" or string.format("%d 天后", math.floor(iv + 0.5)))
+        -- 用 interval（天，可为小数）而不是 due_in_days：后者取整后
+        -- 「还模糊」的 4 小时会被说成「10 分钟后」（踩过）
+        local iv = tonumber(gd.interval) or tonumber(gd.due_in_days) or 0
+        local hours = iv * 24
+        local when
+        if hours < 1 then when = string.format("%d 分钟后", math.max(1, math.floor(hours * 60 + 0.5)))
+        elseif hours < 20 then when = string.format("%d 小时后", math.floor(hours + 0.5))
+        elseif iv < 2 then when = "明天"
+        else when = string.format("%d 天后", math.floor(iv + 0.5)) end
         -- gd.grade 是数字 0..3（resolve_grade 的返回），别拿档名去比
-        local gname = GRADES[(tonumber(gd.grade) or 2) + 1].name
+        -- easy(3) 仍可由 Agent 评分，但面板上只有三档 → 别让下标越界
+        local gname = (GRADES[(tonumber(gd.grade) or 2) + 1] or { name = "简单" }).name
         self.flash = string.format("%s · %s · %s", gname, when, gd.word or "")
         if gd.leech then self.flash = self.flash .. " · 顽固词" end
     end
@@ -276,7 +289,6 @@ function M:key(k)
     elseif k == sdl.SDLK_1 then self:grade("again")
     elseif k == sdl.SDLK_2 then self:grade("hard")
     elseif k == sdl.SDLK_3 then self:grade("good")
-    elseif k == sdl.SDLK_4 then self:grade("easy")
     elseif k == sdl.SDLK_SPACE then self:skip()
     elseif k == sdl.SDLK_G then self:jump()
     end

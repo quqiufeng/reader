@@ -34,15 +34,19 @@ local EASE0      = 2.5
 local EASE_MIN   = 1.3
 local EASE_MAX   = 2.8
 local MAX_DAY    = 730        -- 两年封顶
-local RELEARN    = 600        -- 「忘了」当场 10 分钟后再来
+local RELEARN    = 600        -- 「没记住」当场 10 分钟后再来
+local HARD_SOON  = 4 * 3600   -- 「还模糊」还没上日台阶时当天再考一次（4 小时）
 local LEECH_N    = 8          -- 同一个词忘 8 次 → 顽固词，建议单列
 local MATURE_DAY = 21         -- 间隔 ≥21 天算熟词
 
--- 四档评分（SM-2 的五档对阅读场景太细，按钮也放不下）
+-- 三档反馈（SM-2 的五档对阅读场景太细，按钮也放不下）：
+--   没记住 = again(0)  还模糊 = hard(1)  已经记住 = good(2)
+-- easy(3) 保留给 Agent / 命令行，面板上不给按钮。
 local GRADES = {
     again = 0, forgot = 0, ["忘记"] = 0, ["忘了"] = 0,
-    hard  = 1, ["模糊"] = 1,
-    good  = 2, ["认识"] = 2, ok = 2,
+    ["没记住"] = 0, ["记不住"] = 0, ["没有记住"] = 0,
+    hard  = 1, ["模糊"] = 1, ["还模糊"] = 1,
+    good  = 2, ["认识"] = 2, ok = 2, ["记住"] = 2, ["已经记住"] = 2,
     easy  = 3, ["简单"] = 3,
 }
 local GNAME = { [0] = "again", [1] = "hard", [2] = "good", [3] = "easy" }
@@ -193,15 +197,24 @@ function M.next_state(st, grade, now)
         ease = clamp(ease - 0.20, EASE_MIN, EASE_MAX)
         iv = RELEARN / DAY
         due = now + RELEARN
-    elseif grade == 1 then
+    elseif grade == 1 then                       -- 还模糊
         reps = reps + 1
         ease = clamp(ease - 0.15, EASE_MIN, EASE_MAX)
-        iv = (iv > 0) and (iv * 1.2) or 1
-        iv = clamp(iv, 1, MAX_DAY)
-        due = now + math.floor(iv * DAY + 0.5)
-    elseif grade == 2 then
+        if iv < 1 then
+            -- 还没上过「日」台阶（新词 / 刚忘过的词）：「还模糊」当天再考一次。
+            -- 否则它会和「已经记住」一样都排到明天（新词 good 也是 1 天），
+            -- 三档反馈里有两档对队列毫无区别（踩过）
+            iv = HARD_SOON / DAY
+            due = now + HARD_SOON
+        else
+            iv = clamp(iv * 1.2, 1, MAX_DAY)
+            due = now + math.floor(iv * DAY + 0.5)
+        end
+    elseif grade == 2 then                     -- 已经记住
         reps = reps + 1
-        if iv <= 0 then iv = 1
+        -- iv < 1 说明这个词还在「学习期」（刚忘过 / 刚判模糊在当天循环）：
+        -- 先上 1 天台阶，别一步跨到 6 天（4 小时内连跳两级太激进）
+        if iv < 1 then iv = 1
         elseif reps == 2 then iv = 6
         else iv = iv * ease end
         iv = clamp(fuzz(st.word, iv), 1, MAX_DAY)

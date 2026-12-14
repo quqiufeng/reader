@@ -181,7 +181,7 @@ M.SDLK_W = 119
 M.SDLK_X = 120
 M.SDLK_Y = 121
 M.SDLK_Z = 122
--- 数字键：复习面板四档评分、设置面板行选择都按裸数字
+-- 数字键：复习面板三档反馈、设置面板行选择都按裸数字
 for i = 0, 9 do M["SDLK_" .. i] = 48 + i end
 
 function M.init()

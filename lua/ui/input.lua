@@ -439,6 +439,16 @@ function M:key_content(k, mod)
     elseif k == sdl.SDLK_A then ctx.bm:add_and_refresh(nil)
     elseif k == sdl.SDLK_F12 then ctx.take_snapshot()
     elseif k == sdl.SDLK_R then if ctx.rev then ctx.rev:show(false) end
+    elseif k == sdl.SDLK_U then
+        -- 英文词标注：关闭 → 高质量词 → 词库命中 → 生词 循环
+        local st = ctx.settings
+        local WM = require("ui.word_mark")
+        local order, names = WM.ORDER, WM.NAMES
+        local idx = 1
+        for i, x in ipairs(order) do if x == st.underline then idx = i end end
+        st.underline = order[(idx % #order) + 1]
+        ctx.apply_settings()
+        v.show_toast("英文标注：" .. (names[st.underline] or st.underline), 1.5)
     end
 end
 

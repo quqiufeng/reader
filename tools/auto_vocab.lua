@@ -449,6 +449,20 @@ local se = RV.next_state({ word = "algorithm", reps = 2, interval = 6, ease = 2.
 check(se.ease > 2.5 and se.interval > s3.interval, "review: easy 拉长间隔 + 涨 ease")
 local sh = RV.next_state({ word = "algorithm", reps = 2, interval = 6, ease = 2.5 }, 1, T0)
 check(sh.ease < 2.5 and sh.interval < 8, "review: hard 缩间隔 + 降 ease", sh.interval)
+-- 三档反馈（没记住 / 还模糊 / 已经记住）：新词三档必须落在三个不同时间点
+check(RV.resolve_grade("没记住") == 0 and RV.resolve_grade("还模糊") == 1
+      and RV.resolve_grade("已经记住") == 2 and RV.resolve_grade("记住") == 2,
+      "review: 三档中文反馈解析")
+local nf = RV.next_state({ word = "newword" }, 0, T0)
+local nh = RV.next_state({ word = "newword" }, 1, T0)
+local ng = RV.next_state({ word = "newword" }, 2, T0)
+check(nf.due == T0 + 600, "review: 新词「没记住」10 分钟后再来", nf.due - T0)
+check(nh.due == T0 + 4 * 3600, "review: 新词「还模糊」当天 4 小时后再考", nh.due - T0)
+check(ng.due == T0 + 86400, "review: 新词「已经记住」明天", ng.due - T0)
+check(nf.due < nh.due and nh.due < ng.due, "review: 三档严格递增（模糊≠记住）")
+-- 「还模糊」→ 当天晚些「已经记住」：先上 1 天台阶，不许 4 小时内跳到 6 天
+local h2g = RV.next_state({ word = "newword", reps = nh.reps, interval = nh.interval, ease = nh.ease }, 2, nh.due)
+check(math.abs(h2g.interval - 1) < 0.01, "review: 学习期「记住」只上 1 天台阶", h2g.interval)
 local sa = RV.next_state({ word = "algorithm", reps = 5, interval = 20, ease = 1.4, lapses = 2 }, 0, T0)
 check(sa.reps == 0 and sa.lapses == 3 and sa.ease >= 1.3
       and sa.due == T0 + 600, "review: again 归零 + 10 分钟重来", sa.due and (sa.due - T0))
