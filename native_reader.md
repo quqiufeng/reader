@@ -260,6 +260,14 @@ libzip / libunrar 解包
 
 ---
 
+## 视图默认值（双栏）
+
+- `lua/ui/app.lua` 的 `v.dual` 默认 `true`：PDF/EPUB/MOBI/AZW3 这些有版面的格式打开就是左右两页。
+- 是否真的并排由 `v.spread_mode()` 决定 = `(v.fs or v.dual) and not R.is_txt and R.doc ~= nil`：
+  TXT 重排无版面，`dual` 仍是开关但 `spread=false`（单栏）。
+- 最大化联想开双栏（`auto_dual` 记住原状态），还原窗口时恢复原有的单/双栏。
+- 双语对照（`v.bil`）不是常驻状态，双击正文进入、退出时回单栏。
+
 ## 7. C ABI（libreader_native）
 
 建议把所有 C 库封在 `libreader_native.so` 后，LuaJIT 只调这些函数：

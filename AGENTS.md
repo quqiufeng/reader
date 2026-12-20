@@ -245,7 +245,7 @@ reader-agent snapshot          # 只截书的内容页
 reader-agent markdown          # 当前页存成 ~/书名_页码.md（扫描页自动 OCR）
 reader-agent zoom 1.25
 reader-agent pan 80
-reader-agent dual              # 双栏/单栏切换
+reader-agent dual              # 双栏/单栏切换（默认就是双栏：有版面的格式打开即左右两页）
 reader-agent quit
 ```
 
@@ -309,7 +309,7 @@ a:close()
 | `vocab.review` | `{word, grade, book?, page?, ts?}` → `{ok, word, added, grade, grade_name, reps, lapses, interval, ease, due, due_in_days, next_in, leech}`；grade=`0..3` / `again|hard|good|easy` / `忘记|模糊|认识|简单`；词不在待记里自动加入 |
 | `vocab.review.stats` | `{}` → `{ok, total, new, learning, review, mature, leech, due, today, reviewed, path}`，复习入口/页脚摘要用 |
 | `vocab.review.log` | `{word?, limit?}` → `{ok, count, records[{word, ts, grade, grade_name}]}`，评分流水倒序 |
-| `app.maximize/fullscreen/dual/eye` | 视图切换 |
+| `app.maximize/fullscreen/dual/eye` | 视图切换；`state.dual` 是开关值，默认 `true`（是否真的左右两页看 `state.spread`；TXT 重排恒单栏） |
 | `app.quit` | 退出 |
 
 ### 10.4 Agent 高层方法

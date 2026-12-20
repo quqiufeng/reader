@@ -80,12 +80,13 @@ check(g and g.ok, "goto")
 local after = (a:state() or {}).state
 check(after and before and after.page ~= before.page, "page.changed")
 
--- 默认单栏（双击正文才开双语），所以 dual 默认 false
-check((a:state() or {}).state.dual == false, "dual.default")
+-- 默认双栏（TXT 无版面仍单栏，PDF/EPUB 打开即双页）
+local expect_dual = ((a:state() or {}).state.format ~= "txt")
+check((a:state() or {}).state.dual == expect_dual, "dual.default")
 a:dual()
-check((a:state() or {}).state.dual == true, "dual.on")
+check((a:state() or {}).state.dual == not expect_dual, "dual.toggle")
 a:dual()
-check((a:state() or {}).state.dual == false, "dual.off")
+check((a:state() or {}).state.dual == expect_dual, "dual.restore")
 a:zoom(1.25)
 check((a:state() or {}).state.zoom == 1.25, "zoom")
 a:pan(80)

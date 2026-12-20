@@ -39,8 +39,14 @@ function M:toggle_max()
         sdl.delay(60)
     end
     v.max = not v.max
-    v.dual = v.max
-    v.auto_dual = v.max
+    -- 最大化自动开双栏，还原时恢复原来的单/双栏状态（默认双栏也要能还原回来）
+    if v.max then
+        v.auto_dual = not v.dual
+        v.dual = true
+    else
+        if v.auto_dual then v.dual = false end
+        v.auto_dual = false
+    end
     if v.max then
         sdl.maximize_window(win)
     else

@@ -24,8 +24,9 @@ if not ttf.init() then error("TTF_Init failed") end
 local W, H = 900, 1200
 local v = {
     win_w = W, win_h = H, win_x = 0, win_y = 0,
-    -- 默认单栏：双语不是常驻状态，双击正文才把右栏换成译文。
-    fs = false, max = false, dual = false, auto_dual = false, sy = 0,
+    -- 默认双栏（PDF/EPUB 等有版面的格式打开即左右两页；TXT 重排无版面仍单栏）。
+    -- 双语不是常驻状态，双击正文才把右栏换成译文。
+    fs = false, max = false, dual = true, auto_dual = false, sy = 0,
     reflow = false, pending_layout = false,
     zoom = 1.0, pan_x = 0,
     scale_x = 1, scale_y = 1, ui_scale = nil,

@@ -1025,3 +1025,14 @@ smoke 7，**0 fail**。
   两个桶、`forecast.overdue` 上午虚高（整桶计入）。改本地日历日 + 逐条 `due <= now`，
   快照 VERSION 1→2 作废旧快照；时区偏移用 `now - os.time(os.date("!*t", now))`
   （两头都用 `*t` 恒得 0）。
+
+## 默认双栏（2026-12-20）
+
+- 需求：打开书默认就是双栏。
+- 改：`lua/ui/app.lua` `v.dual` 默认 `false` → `true`；`lua/ui/window.lua` `toggle_max`
+  不再无脑 `v.dual = v.max`，改成和 `apply_resize` 对齐的 `auto_dual`（最大化记原状态再开双栏，还原时恢复）。
+- 真实效果：`spread_mode()` 里 TXT 恒单栏（`not R.is_txt`），PDF/EPUB 打开即两页。
+- 回归：`tools/auto_agent.lua` 的 `dual.default/dual.toggle/dual.restore` 按 `state.format ~= "txt"`
+  自适应；`./tools/test.sh` unit 65 / vocab 245 / core 7 / agent 49 / smoke 7 全 0 fail。
+- 验收：Xvfb 起 `Algorithms-JeffE.pdf` → `state{format=doc, dual=true, spread=true}`，
+  `app.snapshot` 读图确认为左右两页并排（第 8 页 左 iv / 右 v）。
