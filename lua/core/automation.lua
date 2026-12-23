@@ -193,6 +193,7 @@ function M:handle(line)
             text = jget(line, "text"),
             ns = jget(line, "ns"),
             deck = jget(line, "deck"),
+            name = jget(line, "name"),
             mode = jget(line, "mode"),
             scope = jget(line, "scope"),
             note = jget(line, "note"),
@@ -229,6 +230,13 @@ function M:handle(line)
             skip_leech = jgetbool(line, "skip_leech"),
             restart = jgetbool(line, "restart"),
             open = jgetbool(line, "open"),
+            -- 卡片出图（app.card）：Markdown/HTML → PNG。漏一个字段就是静默 nil
+            out = jget(line, "out"),
+            html = jget(line, "html"),
+            base_dir = jget(line, "base_dir"),
+            width = jgetnum(line, "width"),
+            height = jgetnum(line, "height"),
+            scale = jgetfloat(line, "scale"),
         }
         if not H.call then return jser({ ok = false, error = "no call handler" }) end
         return jser(H.call(fn, args))

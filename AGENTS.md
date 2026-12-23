@@ -243,6 +243,7 @@ reader-agent open 'dav://192.168.1.53:5005/share/book.mobi' 25
 reader-agent history.clear
 reader-agent snapshot          # 只截书的内容页
 reader-agent markdown          # 当前页存成 ~/书名_页码.md（扫描页自动 OCR）
+reader-agent card a.md out.png # Markdown/HTML → 长图 PNG（md4c + litehtml + cairo，可换主题）
 reader-agent zoom 1.25
 reader-agent pan 80
 reader-agent dual              # 双栏/单栏切换（默认就是双栏：有版面的格式打开即左右两页）
@@ -266,7 +267,7 @@ a:close()
 点击动作（`click(id)` / `reader-agent click <id>`）：
 `reader.next` `reader.prev` `app.toc` `app.bookmarks` `app.settings`
 `app.library` `app.fullscreen` `app.maximize` `app.dual`
-`app.eye` `app.quit`
+`app.eye` `app.quit` `app.home`（回启动首页）
 
 调用函数（`call(fn,args)`）：
 | 函数 | 参数 / 说明 |
@@ -298,6 +299,8 @@ a:close()
 | `vocab.search` | `{q, mode, scope, ns, limit}`，mode=prefix/exact/substring/regex/fuzzy |
 | `vocab.coverage` | `{text?, page?}` → `{total, known, ratio, percent, unique, unknown[]}`；不给 text 取当前页 |
 | `vocab.ns_list` | 可用科目名，供 Agent 发现 `ns` |
+| `vocab.cover` | `{name, size?, out?, theme?, scale?, force?}` → 不给 size/out 出两张：`{ok, path, path_large, path_small, large, small}`（小图 420×580 / 大图 840×1168，缓存在 `~/.local/share/native-reader/covers/`）；给 `size="small"\|"large"` 或 `out` 只出一张。**辞典封面模板**，走 `core/vocab_card.lua` |
+| `vocab.wordcard` | `{word, out?, theme?, book?, page?, ns?, scale?}` → `{ok, path, width, height, bytes}`；**单词卡片模板**（词/音标/词性+释义/科目/出处），`reader-agent vocab-wordcard <word> [out]` |
 | `vocab.memo.add` | `{word, book?, page?}` → `{ok, added, has, count}`；重复加入幂等（`added=false`） |
 | `vocab.memo.remove` | `{word}` → `{ok, removed, has, count}` |
 | `vocab.memo.toggle` | `{word, book?, page?}` → `{ok, has, count}`，加入/移出二合一 |
@@ -309,8 +312,34 @@ a:close()
 | `vocab.review` | `{word, grade, book?, page?, ts?}` → `{ok, word, added, grade, grade_name, reps, lapses, interval, ease, due, due_in_days, next_in, leech}`；grade=`0..3` / `again|hard|good|easy` / `忘记|模糊|认识|简单`；词不在待记里自动加入 |
 | `vocab.review.stats` | `{}` → `{ok, total, new, learning, review, mature, leech, due, today, reviewed, path}`，复习入口/页脚摘要用 |
 | `vocab.review.log` | `{word?, limit?}` → `{ok, count, records[{word, ts, grade, grade_name}]}`，评分流水倒序 |
+| `app.card` | `{path?\|markdown?\|html?, out?, base_dir?, width?, height?, scale?, theme?}` → `{ok, path, html, width, height}`；Markdown/HTML → PNG（md4c 解析 → litehtml 布局 → cairo 光栅化，色系取自 UI 主题或 `theme`）；`reader-agent card <md> [out]` |
 | `app.maximize/fullscreen/dual/eye` | 视图切换；`state.dual` 是开关值，默认 `true`（是否真的左右两页看 `state.spread`；TXT 重排恒单栏） |
 | `app.quit` | 退出 |
+
+### 10.3.1 启动首页（历史书籍 + 单词库）
+
+启动即进入 `lua/ui/home.lua`（`panel="home"`，`state.mode` = `home` / `more` / `detail`）：
+
+- 上半部分：**阅读历史**（最近打开的书，点条目继续读，「更多」进书库，「清空」清历史）。
+- 下半部分：**单词库封面**（按难度降序的前 10 份）＋「更多」按钮 → 分页网格（4×3，共 81 页 / 967 份）。
+- 点封面 → 词表详情：难度 / 词数 / 科目 / 类型 / 排名 / 学习进度条（已学×词数×百分比、到期词数）/「开始学习」按钮 → 打开复习面板并限定该词表（`vocab.session {restart=true, deck=…}`）。
+- `Esc` / 右键：详情 → 更多 → 首页逐级回退；首页再返回 = 退出。
+- `app.capture` 只截整窗；首页截图验收就是 `app.capture`。
+- 窗口启动规则（防「界面和桌面错乱」）：`window.lua` 里存的几何恢复时按
+  `SDL_GetDisplayUsableBounds` 夹 x/y/w/h（尺寸 ≥ 可用区 96% 当最大化）；退出保存前同样夹一遍。
+  建窗走 `WINDOW_HIDDEN`，等首帧 `draw()` 完成后再 `sdl.show_window(win)`（再按 `v.max`/`v.fs`
+  补 maximize/fullscreen）——否则 SDL 第一次 present 前窗口区域是未绘制的，桌面会从窗口里漏出来一大块。
+- 复习面板排版（两栏自适应）：**左边界 = 内容块左边**（返回按钮 / 标题同一线，不居中）。
+  左卡按可用高（`ch = H - px(92,s) - px(72,s)`）尽量放大出图，1:1 贴图贴在左边界；
+  **右栏紧跟卡片右边**（`rx = bx + dw + gapx`，`gapx = clamp(cw*0.045, px(48,s), px(140,s))`），
+  按钮宽度吃掉右侧剩余空间、上限 `px(760,s)`；三档按钮竖排 + 下方键位提示整组垂直居中。
+  卡片装不下时回落纯文本左栏（词/音标/释义/出处）。
+- socket 额外动作：`app.home`（回首页）、`home.more`、`home.page {page}`、`home.deck {name}`、`home.study {name}`、`home.back`；
+  底层数据接口：`vocab.decks {page, per}`（`{ok,total,page,pages,items[rank,name,score,words,ns,kind,bucket]}`，按难度降序）与
+  `vocab.deck_detail {name}`（`{ok,name,rank,rank_total,score,kind,bucket,ns,words,learned,due,percent}`）。
+- 封面用**辞典封面模板出的 PNG**：首页/更多页卡片画小图（420×580，`size="small"`），
+  词表详情页画大图（840×1168，`size="large"`）；图片落在 `~/.local/share/native-reader/covers/`
+  （按需生成、复用），解码走 `lua/ffi/png.lua`（libpng，零新 C 依赖）。未用 `vocab-data/covers/*.png`。
 
 ### 10.4 Agent 高层方法
 
@@ -363,6 +392,29 @@ a:read(count, opts)      a:turn(n, delay)   a:close()
 - 命令行：`reader-agent vocab-memo [limit] [full]` / `vocab-memo-add <word>` /
   `vocab-memo-remove <word>` / `vocab-memo-toggle <word>` /
   `vocab-memo-stats` / `vocab-memo-export [path] [md|tsv|json]`。
+
+### 10.4.1.1 词库两个出图模板（`lua/core/vocab_card.lua`）
+
+- **辞典封面** `vocab.cover{name}`：**两个尺寸**（一张词表两张图）——
+  `size="small"` 小图 210×290 逻辑 ×2 → **420×580 px**（只留科目/标题/难度/词数·排名，字号大，
+  给首页/更多页的卡片），`size="large"` 大图 420×580 逻辑 ×2 → **840×1168 px**（完整版式，
+  给词表详情页）。不给 `size`/`out` 时**两张一起出**：返回 `{ok, path, path_large, path_small,
+  large={..}, small={..}}`；落盘到封面缓存目录 `$READER_COVER_DIR` 或
+  `~/.local/share/native-reader/covers/v<版式版本>_<size>_<词表名>.png`
+  （`core/vocab_card.lua` 的 `cover_dir()/cover_path(name,size)/ensure_cover/cover_pair`，
+  已存在就复用，`force=true` 强制重画；改版式时把 `COVER_VER` +1）。
+  科目配色来自 `core/deck_style.lua`（19 科 hex + 短名/英文代号，首页封面与出图共用同一套色）。
+- **单词卡片** `vocab.wordcard{word}`：760 宽、高度自适应（scale=2），内容：单词 / 音标 /
+  按词性拆分的中文释义（`n. v. vt. adj.` 拆行 + 色块徽标）/ 科目 · 票数 · 词形 · 出处（书名·页）。
+  词不在词库里返回 `{ok=false, error="not found: ..."}`。
+- 两者都是 `core.card.html()`（md4c+prepass+litehtml+cairo）出图，同级落 `.html` 便于调版；
+  也可命令行：`reader-agent vocab-cover <词表名>`（默认出小图+大图两张到缓存目录，
+  `vocab-cover <词表名> small|large [out.png] [theme]` 只出一张）/ `vocab-wordcard <word> [out.png]`。
+- 阅读器内首页/更多页/详情页**直接显示这两张 PNG**：`lua/ui/home.lua` 的 `draw_cover` 走
+  `ffi/png.lua`（libpng simplified API `png_image_begin_read_from_file` / `finish_read`
+  → RGBA 缓冲 → `sdl.create_texture` + `update_texture`，LRU 48 张纹理缓存）；
+  缓存 PNG 不存在就当场用模板画（≈50 ms/张）再读；模板或 libpng 不可用时回落程序化绘制 `draw_card`。
+  缩小用 `SDL_RENDER_SCALE_QUALITY=1` 线性缩放。
 
 **待记列表 = 复习队列的输入**：`vocab.memo.list{full=true}` 就是「该背什么」的
 权威数据源（词 / 音标 / 词性 / 释义 / 出处页码），`order="asc"` 先来先背，

@@ -92,13 +92,14 @@ check((a:state() or {}).state.zoom == 1.25, "zoom")
 a:pan(80)
 a:zoom(1)
 
-local cap = a:capture("/tmp/opencode/agent_ci.png")
-local f = io.open("/tmp/opencode/agent_ci.png", "rb")
+local TMPD = (os.getenv("TMPDIR") or "/tmp"):gsub("/+$", "")
+local cap = a:capture(TMPD .. "/agent_ci.png")
+local f = io.open(TMPD .. "/agent_ci.png", "rb")
 check(cap and cap.ok and f ~= nil, "capture")
 if f then f:close() end
 
-local snap = a:snapshot("/tmp/opencode/agent_snapshot.png")
-local sf = io.open("/tmp/opencode/agent_snapshot.png", "rb")
+local snap = a:snapshot(TMPD .. "/agent_snapshot.png")
+local sf = io.open(TMPD .. "/agent_snapshot.png", "rb")
 check(snap and snap.ok and sf ~= nil, "snapshot")
 if sf then sf:close() end
 

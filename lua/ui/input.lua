@@ -44,6 +44,9 @@ function M:update_cursor(x, y)
         if y >= toc.top and y < toc.top + 4 * toc.line_h then
             hand = true
         end
+    elseif ctx.home and ctx.home.open then
+        local home = ctx.home
+        hand = home:hit_at(x, y) ~= nil
     elseif ctx.lib.open then
         local lib = ctx.lib
         if y >= S(30) and y <= S(80) and x >= lib.open_x - S(12) then
@@ -178,6 +181,9 @@ function M:mouse_down(x, y, button, clicks)
     end
     local rev = ctx.rev
     if rev and rev.open then rev:mouse_down(x, y, button); return end
+    if ctx.home and ctx.home.open then
+        if ctx.home:mouse_down(x, y, button) then return end
+    end
     local browser, toc, bm, st, lib = ctx.browser, ctx.toc, ctx.bm, ctx.st, ctx.lib
     if v.preview then
         if button == 3 then
@@ -302,7 +308,8 @@ function M:wheel(dy)
         ctx.preview_zoom(dy * 0.2)
         return
     end
-    if not ctx.toc.open and not ctx.bm.open and not ctx.st.open and not ctx.lib.open then
+    if not ctx.toc.open and not ctx.bm.open and not ctx.st.open and not ctx.lib.open
+        and not (ctx.home and ctx.home.open) then
         if dy ~= 0 then ctx.v.scroll_by(-dy * 90) end
     end
 end
@@ -365,6 +372,7 @@ function M:key(k, mod)
     elseif ctx.bm.open then self:key_bm(k)
     elseif ctx.st.open then self:key_st(k)
     elseif ctx.lib.open then ctx.lib:key(k, mod)
+    elseif ctx.home and ctx.home.open then ctx.home:key(k, mod)
     else self:key_content(k, mod)
     end
 end

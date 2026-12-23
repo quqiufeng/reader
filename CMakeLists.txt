@@ -122,6 +122,48 @@ else()
     message(STATUS "TRANS: online API backend skipped (libcurl not found)")
 endif()
 
+# ---------------------------------------------------------------- 卡片出图 --
+# Markdown / HTML → 长图 PNG / 矢量 PDF：md4c 解析（Lua 侧）+ litehtml 布局 +
+# cairo 光栅化（src/card/，搬自 lite 的 src/html/）。C ABI 同名 lite_html_*：
+# lite_html_render / lite_html_render_pdf / lite_html_error / lite_html_set_base_dir。
+set(READER_CARD "ON" CACHE BOOL "Build the card renderer (reader_card: litehtml + cairo)")
+set(LITEHTML_ROOT "/opt/litehtml" CACHE PATH "litehtml root (include/ + build-pic/)")
+set(LITEHTML_LIB "${LITEHTML_ROOT}/build-pic/liblitehtml.so" CACHE FILEPATH "liblitehtml.so")
+set(LITEHTML_GUMBO_DIR "${LITEHTML_ROOT}/build-pic/src/gumbo" CACHE PATH "libgumbo.so.0 dir")
+find_library(CAIRO_LIB cairo)
+if(READER_CARD AND EXISTS "${LITEHTML_LIB}" AND CAIRO_LIB)
+    add_library(reader_card SHARED
+        src/card/render.cpp src/card/prepass.cpp src/card/imgcache.cpp)
+    target_include_directories(reader_card PRIVATE ${LITEHTML_ROOT}/include)
+    target_link_libraries(reader_card PRIVATE ${LITEHTML_LIB} ${CAIRO_LIB} fontconfig)
+    # libgumbo 直接 NEEDED：liblitehtml 自己的 RUNPATH 是绝对路径，目标机没有
+    # /opt/litehtml 时会断在 libgumbo 上。--no-as-needed 必需（render.cpp 不直接引用它）。
+    if(EXISTS "${LITEHTML_GUMBO_DIR}/libgumbo.so.0")
+        target_link_libraries(reader_card PRIVATE
+            -Wl,--no-as-needed "${LITEHTML_GUMBO_DIR}/libgumbo.so.0" -Wl,--as-needed)
+    endif()
+    target_compile_options(reader_card PRIVATE -O2 -Wall)
+    set_target_properties(reader_card PROPERTIES
+        LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}
+        OUTPUT_NAME reader_card
+        INSTALL_RPATH "$ORIGIN;${LITEHTML_ROOT}/build-pic;${LITEHTML_GUMBO_DIR}"
+        BUILD_RPATH "$ORIGIN;${LITEHTML_ROOT}/build-pic;${LITEHTML_GUMBO_DIR}"
+        BUILD_WITH_INSTALL_RPATH TRUE)
+    # 随包自解析：liblitehtml.so.0 / libgumbo.so.0 拷进 build/，$ORIGIN 就能找到
+    # （目标机没有 /opt/litehtml 也不断链）。
+    add_custom_command(TARGET reader_card POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${LITEHTML_ROOT}/build-pic/liblitehtml.so.0.0.0"
+            "$<TARGET_FILE_DIR:reader_card>/liblitehtml.so.0"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${LITEHTML_GUMBO_DIR}/libgumbo.so.0"
+            "$<TARGET_FILE_DIR:reader_card>/libgumbo.so.0"
+        VERBATIM)
+    message(STATUS "CARD: reader_card enabled (litehtml=${LITEHTML_LIB})")
+else()
+    message(STATUS "CARD: reader_card skipped (need ${LITEHTML_LIB} + cairo; markdown 出图为可选能力)")
+endif()
+
 add_library(reader_ctl SHARED src/ctl/reader_ctl.c)
 set_target_properties(reader_ctl PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}

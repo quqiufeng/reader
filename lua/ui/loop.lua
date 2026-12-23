@@ -49,6 +49,8 @@ function M:run()
                 if pending.book and pending.book ~= "" then
                     local ok, err = ctx.open_book(pending.book, pending.page)
                     if not ok then error("open failed: " .. tostring(err)) end
+                elseif ctx.home then
+                    ctx.home:show()
                 else
                     ctx.lib:show()
                 end

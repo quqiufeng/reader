@@ -6,7 +6,7 @@
 --   package.path = "/home/quqiufeng/Desktop/reader/automation/?.lua;" .. package.path
 --   local x11 = require("x11")
 --   local w = assert(x11.window("native-reader"))
---   w:center(); w:capture("/tmp/opencode/native_reader.png")
+--   w:center(); w:capture("/tmp/native_reader.png")
 --   w:click(120, 240); w:key("ctrl+l"); w:type("hello")
 --
 -- 截屏复用 /opt/my-agent/agentkit/lib/libagentkit.so（FFI，无命令）。
@@ -181,7 +181,7 @@ end
 function Win:capture(path)
     self:activate()
     self:refresh()
-    path = path or "/tmp/opencode/native_reader.png"
+    path = path or ((os.getenv("TMPDIR") or "/tmp"):gsub("/+$", "") .. "/native_reader.png")
     local lib = agentkit()
     if not lib then return false, "libagentkit.so not found" end
     local rc = lib.ak_capture(self.x, self.y, self.w, self.h, path)
@@ -191,7 +191,7 @@ end
 -- 全屏截图（FFI libagentkit）
 function M.capture_screen(path)
     M.ensure_display()
-    path = path or "/tmp/opencode/screen.png"
+    path = path or ((os.getenv("TMPDIR") or "/tmp"):gsub("/+$", "") .. "/screen.png")
     local lib = agentkit()
     if not lib then return false, "libagentkit.so not found" end
     local sw, sh = display():display_size()

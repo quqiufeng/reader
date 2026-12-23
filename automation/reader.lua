@@ -9,7 +9,7 @@
 --   c:click("reader.next")                  -- 模拟点击“下一页”
 --   print(c:state())                        -- 读取界面状态
 --   c:openBook("testdata/epub/min.epub")
---   c:next(); c:capture("/tmp/opencode/reader.png")
+--   c:next(); c:capture("/tmp/reader.png")
 --   c:close()
 
 local ffi = require("ffi")
@@ -131,7 +131,7 @@ function M:activate() self:window():activate(); return true end
 function M:center() self:window():center(); return true end
 function M:move(x, y) self:window():move(x, y); return true end
 function M:capture(path)
-  path = path or "/tmp/opencode/native_reader.png"
+  path = path or ((os.getenv("TMPDIR") or "/tmp"):gsub("/+$", "") .. "/native_reader.png")
   local r = self:call('app.capture', ('{"path":%s}'):format(jstr(path)))
   if r ~= nil then return true, path end
   return self:window():capture(path)

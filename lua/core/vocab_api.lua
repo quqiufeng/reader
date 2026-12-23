@@ -765,6 +765,121 @@ end
 -- 会话状态挂在模块上（一个 app 只有一个复习面板）。
 local sess
 local sess_view_word
+local sess_deck
+
+-- ---------------------------------------------------------------- 单词库（词表目录）
+-- 词表目录来自 core/dict（967 份词表，含难度分/词数/科目），
+-- 进度来自 vocab_review 的调度状态（这个词表里有多少词已经背过）。
+
+local function dict_mod()
+    return req("dict")
+end
+
+-- vocab.decks { page?, per? } → 分页列出词表，按难度降序（最难在前）
+function M.decks(args)
+    args = args or {}
+    local D = dict_mod()
+    if not D then return { ok = false, error = "dict module unavailable" } end
+    local all = D.all()
+    local per = math.floor(tonumber(args.per) or 12)
+    if per < 1 then per = 1 elseif per > 200 then per = 200 end
+    local total = #all
+    local pages = math.max(1, math.ceil(total / per))
+    local page = math.floor(tonumber(args.page) or 1)
+    if page < 1 then page = 1 elseif page > pages then page = pages end
+    local items, base = {}, (page - 1) * per
+    for i = base + 1, math.min(total, base + per) do
+        local it = all[i]
+        items[#items + 1] = { rank = i, name = it.name, score = it.score,
+                              words = it.words, ns = it.ns, kind = it.kind,
+                              bucket = it.bucket }
+    end
+    return { ok = true, total = total, page = page, per = per,
+             pages = pages, items = items }
+end
+
+-- 词表里已背过的词数（与调度状态求交，只读）
+local function deck_progress(name, total_words, now)
+    local out = { learned = 0, due = 0, total = total_words or 0,
+                  percent = 0, words = 0 }
+    local d = getd()
+    local rv = review_mod()
+    if not d or not rv then return out end
+    local idx = d:deck_index(name)
+    if not idx then return out end
+    local words, n = d:deck_words(idx)
+    if not words then return out end
+    out.words = tonumber(n) or #words
+    if out.total <= 0 then out.total = out.words end
+    local states = rv.all()
+    for _, w in ipairs(words) do
+        local st = states[w]
+        if st then
+            out.learned = out.learned + 1
+            if (st.due or 0) <= now then out.due = out.due + 1 end
+        end
+    end
+    if out.total > 0 then
+        out.percent = math.floor(out.learned * 100 / out.total + 0.5)
+    end
+    return out
+end
+
+-- vocab.deck_detail { name } → 词表详情：难度 / 词数 / 学习进度
+function M.deck_detail(args)
+    args = args or {}
+    local D = dict_mod()
+    if not D then return { ok = false, error = "dict module unavailable" } end
+    local name = args.name or args.deck
+    if not name or name == "" then return { ok = false, error = "name required" } end
+    local it = D.get(name)
+    if not it then return { ok = false, error = "deck not found: " .. tostring(name) } end
+    local rv = review_mod()
+    local now = tonumber(args.now) or (rv and rv.now()) or os.time()
+    local prog = deck_progress(name, it.words, now)
+    return {
+        ok = true, name = it.name, score = it.score, words = it.words,
+        ns = it.ns, kind = it.kind, bucket = it.bucket, rank = it.rank,
+        rank_total = D.count(),
+        learned = prog.learned, due = prog.due, percent = prog.percent,
+    }
+end
+
+-- 某份词表 + 已有调度状态 → 一份复习会话（新一轮）
+local function deck_session(name, args)
+    local rv = review_mod()
+    if not rv then return nil, "vocab_review unavailable" end
+    local d = getd()
+    if not d then return nil, "vocab not mounted" end
+    local idx = d:deck_index(name)
+    if not idx then return nil, "deck not found: " .. tostring(name) end
+    local words = d:deck_words(idx) or {}
+    local now = tonumber(args.now) or rv.now()
+    local states = rv.all()
+    local due_l, new_l = {}, {}
+    for _, w in ipairs(words) do
+        local st = states[w]
+        if st then
+            if (st.due or 0) <= now then
+                due_l[#due_l + 1] = { w = w, due = st.due or 0 }
+            end
+        else
+            new_l[#new_l + 1] = w
+        end
+    end
+    table.sort(due_l, function(a, b) return a.due < b.due end)
+    local out = {}
+    for _, e in ipairs(due_l) do out[#out + 1] = e.w end
+    for _, w in ipairs(new_l) do out[#out + 1] = w end
+    local limit = math.floor(tonumber(args.limit) or 20)
+    if limit < 1 then limit = 1 elseif limit > MAX_LIMIT then limit = MAX_LIMIT end
+    if #out > limit then
+        for i = #out, limit + 1, -1 do out[i] = nil end
+    end
+    return { words = out, rows = {}, i = 0, total = #out, round = 1, pass = 0,
+             again = {}, failed = {}, done = (#out == 0), started = now }
+end
+
 
 local function session_view(args)
     local rv = review_mod()
@@ -787,11 +902,18 @@ function M.session(args)
     args = args or {}
     local rv = review_mod()
     if not rv then return { ok = false, error = "vocab_review unavailable" } end
+    local deck_name = args.deck and tostring(args.deck) or nil
     if args.restart or not sess or rv.session_report(sess).done then
-        ensure_tracked()
-        local now = tonumber(args.now) or rv.now()
-        sess = rv.session({ now = now, limit = args.limit,
-                            skip_leech = args.skip_leech })
+        if deck_name then
+            local s, err = deck_session(deck_name, args)
+            if not s then return { ok = false, error = err } end
+            sess, sess_deck = s, deck_name
+        else
+            ensure_tracked()
+            local now = tonumber(args.now) or rv.now()
+            sess, sess_deck = rv.session({ now = now, limit = args.limit,
+                                skip_leech = args.skip_leech }), nil
+        end
         sess_view_word = rv.session_next(sess)
     end
     return session_view(args)
@@ -832,6 +954,7 @@ function M.session_report(args)
     if not rv or not sess then return { ok = true, active = false } end
     local r = rv.session_report(sess)
     r.ok, r.active = true, true
+    r.deck = sess_deck
     if args and args.full then
         local mip = memo_index()
         r.words = {}
@@ -888,6 +1011,28 @@ function M.review_log(args)
     return { ok = true, count = #rows, records = rows }
 end
 
+-- vocab.cover {name, size?, out?, theme?, scale?, force?} → 辞典封面 PNG（core/vocab_card.lua）
+--   不给 size/out 时出两张（封面模板的两个尺寸）：
+--     path_small = 420x580（首页/更多页卡片） · path_large = 840x1168（词表详情页）
+--     同时 path 指向大图，并附 small/large 两个结果表
+--   给 size="small"|"large" 或 out="<路径>" 时只出一张
+function M.cover(args)
+    local ok, W = pcall(require, "core.vocab_card")
+    if not ok then ok, W = pcall(require, "vocab_card") end
+    if not ok then return { ok = false, error = "vocab_card unavailable: " .. tostring(W) } end
+    args = args or {}
+    if args.size or args.out then return W.cover(args) end
+    return W.cover_pair(args)
+end
+
+-- vocab.wordcard {word, out?, theme?, book?, page?, ns?, scale?} → 单词卡片 PNG
+function M.wordcard(args)
+    local ok, W = pcall(require, "core.vocab_card")
+    if not ok then ok, W = pcall(require, "vocab_card") end
+    if not ok then return { ok = false, error = "vocab_card unavailable: " .. tostring(W) } end
+    return W.wordcard(args or {})
+end
+
 -- 统一入口：dispatch("vocab.stats"|"stats", args) → 结果表
 -- App 内走 API[op] 直取；非 App 调用方（脚本/测试）用这个，op 带不带前缀都认。
 local OPS = { attach = true, stats = true, ns_list = true, lookup = true,
@@ -899,7 +1044,9 @@ local OPS = { attach = true, stats = true, ns_list = true, lookup = true,
               review_log = true,
               recall = true, forecast = true, session = true,
               session_next = true, session_grade = true,
-              session_report = true }
+              session_report = true,
+              decks = true, deck_detail = true,
+              cover = true, wordcard = true }
 
 function M.dispatch(op, args)
     local name = tostring(op or ""):gsub("^vocab%.", ""):gsub("[%.%-]", "_")

@@ -550,6 +550,22 @@ end
 映射到 CTC 时间步插入空格，再由 `CleanSpaces()` 去掉标点前/括号旁/CJK 之间的多余空格。
 中文页不插空格。实测（6 核 CPU）：整页 1200×1600 约 3–6 s，可放后台线程。
 
+### 12.1.2 卡片出图（Markdown/HTML → PNG/PDF，md2png）
+
+把 lite 的模板出图管线迁进来：**Markdown → HTML（md4c，LuaJIT FFI）→ 布局（litehtml）
+→ 光栅化（cairo）**。零 Chrome、零 WebView，字体用仓库 `assets/fonts`（仓耳今楷02）。
+
+| 位置 | 作用 |
+|---|---|
+| `src/card/*.cpp` | 从 lite 原样搬：`render.cpp` / `prepass.cpp` / `imgcache.cpp`；导出 `lite_html_render(html,out,w,h,scale)`、`lite_html_render_pdf`、`lite_html_error`、`lite_html_set_base_dir` |
+| `lua/core/card.lua` | md4c FFI + CSS 主题（色系取 `ui/themes.lua` 的 `THEMES`，8 槽 → CSS 变量）+ `render_png/render_pdf/markdown` |
+| `CMakeLists.txt` | 目标 `reader_card`（`library_output build/libreader_card.so`），POST_BUILD 把 `liblitehtml.so.0`、`libgumbo.so.0` 拷进 `build/`，RPATH `$ORIGIN` → 随包自解析 |
+| 字体 | `READER_CARD_FONT_DIR`，Lua 侧默认设成 `$READER_ROOT/assets/fonts`；不依赖 cwd |
+| 入口 | `app.card` socket 调用、`Agent:card`、`reader-agent card <md> [out]` |
+
+依赖：`liblitehtml`（`/opt/litehtml/build-pic`）、`cairo`、`fontconfig`、`libgumbo`、`libmd4c.so.0`。
+`READER_CARD=OFF` 或不装 litehtml 时静默跳过，`app.card` 返回 `{ok=false, error="card unavailable"}`。
+
 ### 12.2 授权
 
 | 库 | 授权 | 注意 |
@@ -786,6 +802,13 @@ return M
 
 ### A.5 窗口与截图
 
+- 几何恢复：`window.lua` 的 `{w,h,x,y,max,full}` 按 `SDL_GetDisplayUsableBounds` 夹取；
+  尺寸 ≥ 可用区 96% 视为最大化（否则整屏尺寸 + max=0 还原会把标题栏顶出屏幕 = 界面/桌面错乱）。
+  退出保存前再夹一遍（最大化的 `v.win_x/y` 可能残留旧值甚至负数）。
+- 首帧后再显窗：`create_window(..., WINDOW_HIDDEN + WINDOW_RESIZABLE)`，布局/字体/首页数据就绪、
+  `draw()` 画完首帧后 `sdl.show_window(win)`（再按 `v.max`/`v.fs` 补 maximize/fullscreen + raise）。
+  SDL 在第一次 present 之前窗口区域未绘制，直接 SHOWN 会出现「漏出一大块桌面、过一会儿才正常」。
+
 - **首选：应用自截图**（确定性最好，不依赖 X11）
   - `app.capture` 调 `SDL_RenderReadPixels` 读当前帧，`stbi_write_png` 写文件。
   - 适合 CI/Xvfb/dummy 渲染；不受窗口移动/缩放影响。
@@ -963,3 +986,32 @@ artifacts/<timestamp>/<case>/
 - WordCard 的 UI 是 Flutter，窗口截图走 X11/GL；本项目 UI 是 SDL2 + Lua，**优先应用自截图**，更稳定、更适合 CI。
 - 本项目 UI 就是 Lua，`Automation.invoke(id)` 可以在进程内直接调用 Lua 函数；外部 `luajit` 客户端仍通过 Unix socket 控制。
 - EPUB 没有 Chrome/WebView，视觉验收需要覆盖 litehtml/MuPDF 的排版差异，golden 截图按渲染后端分开存。
+
+
+## B. 启动首页（历史书籍 + 单词库）2026-12
+
+- 新模块 `lua/ui/home.lua`：`M.new(ctx)` 返回首页面板实例，状态 `open/mode(home|more|detail)/books/decks/detail`；
+  `draw` 走 `ui.panel.frame` + 文本/矩形/hit 列表（与其它面板同构），`mouse_down` / `key` 处理点击与 Esc/Enter。
+- 数据两处来：阅读历史来自 `ctx.lib:scan()`（`ui/bookshelf` 的 `items`）；单词库来自
+  `lua/core/vocab_api.lua` 新增的 `M.decks{page,per}`（`dict.lua` 按 score 降序，带 rank/bucket/ns/kind）
+  与 `M.deck_detail{name}`（词数取 `deck:deck_index/ deck_words`，进度取 `review.tsv`，`percent/due`）。
+- `start_study(name)` → `ctx.start_review(name)` → `ui/review.lua` 的 `M:show(true, deck)` →
+  `vocab.session {restart=true, deck=name}`：`deck_session()` 只取该词表内的词。
+- 接入点：`app.lua`（实例变量 `homeui`，避免与 `local home = os.getenv("HOME")` 撞名；`lib.home = homeui`
+  仍保持 `ctx.get_home()` 是 HOME 路径字符串）、`renderer.lua` ORDER 末尾 `{home}`、`input.lua` 三处分支、
+  `nav.lua` go_back 逐级回退、`remote.lua` 的 state/back/click(`app.home`)/`home.*` extra 函数。
+- **词库两个出图模板（`lua/core/vocab_card.lua` + `lua/core/deck_style.lua`）**：
+  `vocab.cover{name}` 辞典封面两尺寸（`small` 420×580 给首页卡片、`large` 840×1168 给详情页；
+  默认两张一起出并缓存到 `~/.local/share/native-reader/covers/`，`ensure_cover/cover_pair`
+  复用已有 PNG；首页 `lua/ui/home.lua` 经 `lua/ffi/png.lua`（libpng simplified API）解码成
+  SDL 纹理直接显示，失败回落程序化 `draw_card`）、
+  `vocab.wordcard{word}` 单词卡片（760 宽自适应，词/音标/词性拆行释义/科目/出处；
+  `variant="study"` 才是学习界面那张竖版卡：逻辑宽 420，poem_card 骨架 + 例句占位区，
+  按显示像素宽 1:1 出图并缓存到 `$READER_CARD_DIR`，标签 `wcs8`）。
+- **复习界面版式**（`lua/ui/review.lua`）：两栏自适应、左边界对齐内容块左边界（与返回按钮/标题同线）；
+  左卡按可用高尽量放大贴在最左，右栏紧贴卡片右边（`rx = bx + dw + gapx`），
+  三档按钮（记得 Y / 不记得 N / 模糊 空格）竖排吃掉右侧剩余宽度（上限 `px(760,s)`），整组垂直居中。
+  配色单点真源 `deck_style.lua`（19 科 hex/短名/英文代号），`tools/vocab_covers.lua` 的 SVG 路线之外
+  新增 litehtml 模板路线；`vocab_api` OPS 增 `cover`/`wordcard`，`Agent:vocabCover/vocabWordcard`，
+  CLI `vocab-cover` / `vocab-wordcard`。
+- `lua/core/automation.lua` 的 `call` 参数解析补了 `name`（此前只有 word/deck/path/page…，导致 `deck_detail` 报 `name required`）。

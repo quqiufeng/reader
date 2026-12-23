@@ -68,7 +68,12 @@ if kmsdrm then
     if dw and dh and dw > 0 and dh > 0 then W, H = dw, dh end
 end
 
-local win = assert(sdl.create_window("reader", W, H), "SDL_CreateWindow failed")
+-- 先隐藏建窗（kmsdrm 直接显示）：等布局/字体/首页数据都就绪、首帧画完再 show，
+-- 否则 SDL 在第一次 present 之前窗口区域是未绘制的，桌面会从里面露出来。
+local reveal_later = not kmsdrm
+local win = assert(sdl.create_window("reader", W, H,
+    sdl.WINDOW_RESIZABLE + (reveal_later and sdl.WINDOW_HIDDEN or sdl.WINDOW_SHOWN)),
+    "SDL_CreateWindow failed")
 v.win_x, v.win_y = sdl.get_window_position(win)
 local icon = sdl.load_bmp("assets/icons/native-reader.bmp")
 if icon ~= nil then
@@ -133,12 +138,49 @@ local window_file = data_dir .. "/window.lua"
 local wgeo = store.load(window_file)
 if wgeo and wgeo.w and wgeo.h and wgeo.w >= 480 and wgeo.h >= 480 then
     if not kmsdrm then
-        W, H = math.floor(wgeo.w), math.floor(wgeo.h)
+        -- 桌面可用区（不含面板）：存下来的几何按它夹一遍。
+        -- 以前没夹：最大化过的窗口存成 max=0 + 整屏尺寸/坐标，下次以普通窗
+        -- 还原时标题栏被顶到屏幕外、窗口超出桌面 ——「界面和桌面错乱」。
+        local ux, uy, uw, uh = 0, 0, nil, nil
+        if sdl.get_display_usable_bounds then ux, uy, uw, uh = sdl.get_display_usable_bounds() end
+        if not (uw and uh and uw > 0 and uh > 0) then
+            -- 注意：不能写 `local sw, sh = f and f() or nil, nil`，`and/or` 只回第一个值
+            local sw, sh
+            if sdl.get_desktop_display_mode then sw, sh = sdl.get_desktop_display_mode() end
+            uw, uh = sw, sh
+        end
+        local w0, h0 = math.floor(wgeo.w), math.floor(wgeo.h)
+        if uw and uh and uw > 0 and uh > 0 then
+            -- 存的尺寸已经占满可用区（≥96%）→ 当最大化处理，别按普通窗还原
+            if not (wgeo.full and wgeo.full ~= 0)
+               and (not (wgeo.max and wgeo.max ~= 0))
+               and w0 >= uw * 0.96 and h0 >= uh * 0.96 then
+                wgeo.max = 1
+            end
+            -- 普通窗留出标题栏/边框余量，免得贴着屏幕边
+            local lim_w, lim_h = uw, uh
+            if not (wgeo.max and wgeo.max ~= 0) then
+                lim_w = math.max(480, uw - 16)
+                lim_h = math.max(480, uh - 48)
+            end
+            if w0 > lim_w then w0 = lim_w end
+            if h0 > lim_h then h0 = lim_h end
+        end
+        W, H = w0, h0
         v.win_w, v.win_h = W, H
         sdl.set_window_size(win, W, H)
-        if wgeo.x and wgeo.y and not (wgeo.x == 0 and wgeo.y == 0) then
-            sdl.set_window_position(win, math.floor(wgeo.x), math.floor(wgeo.y))
-            v.win_x, v.win_y = math.floor(wgeo.x), math.floor(wgeo.y)
+        if not (wgeo.max and wgeo.max ~= 0) and not (wgeo.full and wgeo.full ~= 0) then
+            local wx = math.floor(tonumber(wgeo.x) or 0)
+            local wy = math.floor(tonumber(wgeo.y) or 0)
+            if uw and uh and uw > 0 and uh > 0 then
+                -- 夹进可用区（留标题栏高度，否则 WM 把标题栏塞到屏幕外）
+                wx = math.max(ux, math.min(wx, ux + uw - W - 16))
+                wy = math.max(uy + 28, math.min(wy, uy + uh - H - 16))
+            end
+            if wx > 0 or wy > 0 then
+                sdl.set_window_position(win, wx, wy)
+                v.win_x, v.win_y = wx, wy
+            end
         end
     end
     if wgeo.full and wgeo.full ~= 0 then
@@ -259,6 +301,8 @@ local st
 local wordbox, wmark
 
 local rev        -- 复习面板（R）
+
+local homeui      -- 启动首页（历史 + 单词库）
 
 local lib
 local remote
@@ -559,6 +603,9 @@ rev = require("ui.review").new({
     close_panels = function() v.close_panels() end,
 })
 
+-- 复习面板从词表详情进来时，关闭（返回按钮/Esc）要回到词表详情页
+rev.ctx.reopen_home_detail = function() return homeui and homeui:reopen_detail() end
+
 lib = require("ui.bookshelf").new({
     v = v, sdl = sdl, ttf = ttf, panel = panel, ffi = ffi, ren = ren, S = S,
     set_color = set_color, library = library, rd = rd,
@@ -576,6 +623,25 @@ lib = require("ui.bookshelf").new({
     choose_book = function() v.choose_book() end,
     quit = function() running = false end,
 })
+
+homeui = require("ui.home").new({
+    v = v, sdl = sdl, ttf = ttf, panel = panel, ffi = ffi, ren = ren, S = S,
+    set_color = set_color, lib = lib,
+    get_theme = function() return theme end,
+    get_wh = function() return W, H end,
+    get_fonts = function() return f_body, f_title, f_page end,
+    utf8_chars = utf8_chars,
+    save_progress = function() v.save_progress() end,
+    close_book = function() close_book() end,
+    open_book = function(path, start) return v.open_book(path, start) end,
+    close_panels = function() v.close_panels() end,
+    choose_book = function() v.choose_book() end,
+    open_settings = function() st:show() end,
+    show_toast = function(text, secs) v.show_toast(text, secs) end,
+    start_review = function(deck) rev:show(true, deck, { from_home = true }) end,
+    quit = function() running = false end,
+})
+lib.home = homeui
 
 settingsctl = require("ui.settings_apply").new({
     v = v, settings = settings, ttf = ttf, S = S,
@@ -810,6 +876,9 @@ v.close_panels = function()
     if lib.open then
         lib:close()
     end
+    if homeui.open then
+        homeui:close()
+    end
 end
 
 -- 当前最上层界面：给自动化 state 用的 panel 字段（顺序与渲染一致）
@@ -821,6 +890,7 @@ local function current_panel()
         settings = st.open,
         library = lib.open,
         review = rev.open,
+        home = homeui.open,
     })
 end
 
@@ -833,6 +903,7 @@ local function render_frame()
         settings = function() st:draw() end,
         library = function() lib:draw() end,
         review = function() rev:draw() end,
+        home = function() homeui:draw() end,
         content = draw_page,
     })
     if wordbox.open then wordbox:draw() end
@@ -851,7 +922,7 @@ elseif initial_book ~= "" then
     local ok, err = v.open_book(initial_book, initial_page)
     if not ok then error("open failed: " .. tostring(err)) end
 else
-    lib:show()
+    homeui:show()
 end
 
 local screenshot = require("ui.screenshot").new({
@@ -893,7 +964,7 @@ v.take_snapshot = function() return screenshot:take() end
 local input = require("ui.input").new({
     v = v, sdl = sdl, rd = rd, S = S, header = header,
     browser = browser, toc = toc, bm = bm, st = st, lib = lib,
-    wordbox = wordbox, rev = rev,
+    wordbox = wordbox, rev = rev, home = homeui,
     settings = settings,
     apply_settings = function() apply_settings() end,
     get_page = function() return R.page end,
@@ -924,7 +995,7 @@ local input = require("ui.input").new({
 
 remote = require("ui.remote").new({
     v = v, rd = rd, settings = settings, lib = lib, toc = toc, bm = bm, st = st,
-    rev = rev, reader = R,
+    rev = rev, home = homeui, reader = R,
     get_page = function() return R.page end,
     get_total = function() return R.total end,
     get_book = function() return R.book end,
@@ -1055,6 +1126,7 @@ local function cleanup()
     if browser.open then browser:close() end
     close_book()
     if lib.open then lib:destroy() end
+    if homeui then homeui:destroy() end
     header:destroy()
     toast:clear()
     local seen = {}
@@ -1068,8 +1140,24 @@ local function cleanup()
     if v.fs or v.max then
         wx, wy = v.win_x, v.win_y
     end
+    local sw, sh = v.win_w, v.win_h
+    -- 存之前也夹一遍可用区：最大化/全屏时 v.win_x/y 可能是上次的位置（甚至负值），
+    -- 存出去下次恢复就会把标题栏顶到屏幕外。
+    if sdl.get_display_usable_bounds and not kmsdrm then
+        local ux, uy, uw, uh = sdl.get_display_usable_bounds()
+        if uw and uh and uw > 0 and uh > 0 then
+            if wx then
+                wx = math.max(ux, math.min(math.floor(wx), ux + uw - 16))
+            end
+            if wy then
+                wy = math.max(uy + 28, math.min(math.floor(wy), uy + uh - 48))
+            end
+            if sw then sw = math.min(sw, uw) end
+            if sh then sh = math.min(sh, uh) end
+        end
+    end
     store.save_window(window_file, {
-        w = v.win_w, h = v.win_h, x = wx, y = wy,
+        w = sw, h = sh, x = wx, y = wy,
         max = v.max and 1 or 0, full = v.fs and 1 or 0,
     })
     ttf.quit()
@@ -1096,7 +1184,7 @@ end
 
 local loop = require("ui.loop").new({
     sdl = sdl, ffi = ffi, v = v,
-    input = input, filedialog = filedialog, toast = toast, lib = lib,
+    input = input, filedialog = filedialog, toast = toast, lib = lib, home = homeui,
     bil_tick = function() return bil_tick() end,
     get_reader = function() return R end,
     is_running = function() return running end,
@@ -1110,5 +1198,14 @@ local loop = require("ui.loop").new({
     save_state = function() store.save_state(state_file, progress) end,
     draw = function() draw() end,
 })
+-- 首帧先画好，再显示窗口（避免打开瞬间窗口里露出桌面）
+if reveal_later then
+    draw()
+    sdl.show_window(win)
+    if v.max then sdl.maximize_window(win) end
+    if v.fs then sdl.set_window_fullscreen(win, true) end
+    sdl.raise_window(win)
+    v.dirty = true
+end
 loop:run()
 cleanup()

@@ -21,6 +21,10 @@ end
 function M:state()
     local ctx = self.ctx
     local v, lib, bm, R = ctx.v, ctx.lib, ctx.bm, ctx.reader
+    if ctx.home and ctx.home.open then
+        return { panel = "home", mode = ctx.home.mode, count = #ctx.home.books,
+                 decks = ctx.home.deck_total }
+    end
     if lib.open then
         return {
             library = true, count = #lib.items, library_dir = lib.dir,
@@ -63,15 +67,22 @@ function M:back()
     elseif (ctx.browser and ctx.browser.open) or ctx.toc.open or ctx.bm.open
         or ctx.st.open then
         v.close_panels()
-    elseif ctx.lib.open then
+    elseif ctx.home and ctx.home.open then
+        if ctx.home.mode ~= "home" then
+            ctx.home:back_to_home()
+            return false
+        end
         ctx.quit()
         return true
+    elseif ctx.lib.open then
+        ctx.home:show()
+        return false
     elseif v.fs then
         v.toggle_fs()
     elseif v.max then
         v.toggle_max()
     else
-        ctx.lib:show()
+        ctx.home:show()
     end
     return false
 end
@@ -97,6 +108,9 @@ function M:click(id)
     elseif id == "app.library" then
         lib:show()
         return { ok = true, library = true, count = #lib.items }
+    elseif id == "app.home" then
+        if ctx.home then ctx.home:show() end
+        return { ok = true, home = true, state = self:state() }
     elseif id == "app.fullscreen" then
         v.toggle_fs()
         return { ok = true, fullscreen = v.fs, state = self:state() }
@@ -252,6 +266,33 @@ function M:extra(fn, args)
         if not lib.open then lib:show() end
         local ok = lib:remove_history(idx)
         return { ok = ok, items = lib.items }
+    elseif fn == "home.more" then
+        if not (ctx.home and ctx.home.open) then ctx.home:show() end
+        ctx.home:open_more()
+        return { ok = true, state = self:state(), page = ctx.home.deck_page,
+                 pages = ctx.home.deck_pages, items = ctx.home.page_items }
+    elseif fn == "home.page" then
+        if not (ctx.home and ctx.home.open) then ctx.home:show() end
+        local p = tonumber(args.page)
+        if p then
+            p = math.max(1, math.min(ctx.home.deck_pages or 1, p))
+            ctx.home:load_page(p)
+            ctx.home:rebuild()
+        end
+        return { ok = true, state = self:state(), page = ctx.home.deck_page,
+                 pages = ctx.home.deck_pages }
+    elseif fn == "home.back" then
+        if ctx.home and ctx.home.open then ctx.home:back_to_home() end
+        return { ok = true, state = self:state() }
+    elseif fn == "home.deck" then
+        if not (ctx.home and ctx.home.open) then ctx.home:show() end
+        ctx.home:open_detail(args.name or args.deck)
+        return { ok = true, state = self:state(), detail = ctx.home.detail }
+    elseif fn == "home.study" then
+        if not (ctx.home and ctx.home.open) then ctx.home:show() end
+        ctx.home:start_study(args.name or args.deck)
+        return { ok = true, state = self:state(),
+                 review = ctx.rev and ctx.rev.open or false }
     elseif fn == "history.clear" then
         if not lib.open then lib:show() end
         lib:clear_history()
@@ -399,6 +440,29 @@ function M:call(fn, args)
     elseif fn == "app.markdown" then
         local ok, path = v.save_page_markdown(args.path)
         return { ok = ok, path = path }
+    elseif fn == "app.card" then
+        local okc, C = pcall(require, "core.card")
+        if not okc then
+            okc, C = pcall(require, "card")
+        end
+        if not okc then
+            return { ok = false, error = "card unavailable: " .. tostring(C) }
+        end
+        local a = type(args) == "table" and args or {}
+        local opts = {
+            path = a.path, text = a.text, html = a.html, out = a.out,
+            width = a.width, height = a.height, scale = a.scale,
+            base_dir = a.base_dir,
+            theme = a.theme or (self:settings().theme or "light"),
+        }
+        local okp, r = pcall(function()
+            if opts.html then return C.html(opts.html, opts) end
+            return C.markdown(opts)
+        end)
+        if not okp then
+            return { ok = false, error = tostring(r) }
+        end
+        return r
     elseif fn == "app.capture" then
         local path = args.path or v.snapshot_path()
         local ok = ctx.capture(path)

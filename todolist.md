@@ -1036,3 +1036,18 @@ smoke 7，**0 fail**。
   自适应；`./tools/test.sh` unit 65 / vocab 245 / core 7 / agent 49 / smoke 7 全 0 fail。
 - 验收：Xvfb 起 `Algorithms-JeffE.pdf` → `state{format=doc, dual=true, spread=true}`，
   `app.snapshot` 读图确认为左右两页并排（第 8 页 左 iv / 右 v）。
+
+## 卡片出图移植（2026-12-22）
+
+- 需求：把 lite 的 `md2png`（Markdown→HTML→PNG，md4c + litehtml + cairo）迁进 reader。
+- 改：`src/card/*.cpp`（原样搬 lite `src/html`）、CMake 目标 `reader_card` +
+  POST_BUILD 拷 `liblitehtml.so.0`/`libgumbo.so.0` 进 `build/`（RPATH `$ORIGIN`，随包自解析）；
+  `lua/core/card.lua`（md4c FFI + 主题 CSS，字体目录 setenv `READER_CARD_FONT_DIR`）；
+  `lua/core/automation.lua` 白名单加 `out/html/base_dir/width/height/scale`
+  （漏字段会静默 nil）；`app.card` / `Agent:card` / `reader-agent card <md> [out]`。
+- 验收：`/tmp/card_test.md` 出图读图确认中文（仓耳今楷02）、表格、行内代码、
+  引用块、主题换色（light/moon/dark 三份 hash 不同）；`render_pdf` 出 1 页 PDF；
+  在 `/tmp` cwd 下也能出图（字体不依赖 cwd）；`dist` 包内单独跑 `core.card` 成功。
+- 回归：`./tools/test.sh` 全绿（unit 65 / vocab 245 / core 7 / agent 49 / smoke 7）；
+  `./tools/package.sh` 重打 x64 dist（lib 里含 card/litehtml/gumbo）。
+- 遗留：arm64 包未重打/未部署到 129；`/tmp/opencode` 的修复未 commit。

@@ -117,8 +117,11 @@ function M:go_back(allow_window)
         v.toggle_fs()
     elseif allow_window and v.max then
         v.toggle_max()
+    elseif ctx.home and ctx.home.open then
+        if ctx.home.mode ~= "home" then ctx.home:back_to_home()
+        else ctx.quit() end
     elseif ctx.get_reader().book then
-        ctx.lib:show()
+        ctx.home:show()
     end
 end
 

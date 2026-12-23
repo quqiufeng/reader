@@ -39,6 +39,15 @@ local function shq(s)
     return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
 end
 
+-- 临时目录：$TMPDIR 或 /tmp（不要写死 /tmp/opencode，机器上不一定有该目录，
+-- 重定向失败会让自动拉起静默失败）
+local TMPDIR = os.getenv("TMPDIR") or "/tmp"
+local function tmp_path(name)
+    local d = TMPDIR:gsub("/+$", "")
+    os.execute("mkdir -p " .. shq(d))
+    return d .. "/" .. name
+end
+
 local function launch_app(path)
     local launcher = os.getenv("READER_LAUNCH")
     if not launcher or launcher == "" then
@@ -51,8 +60,9 @@ local function launch_app(path)
     if not launcher then return false, "READER_LAUNCH not found" end
     local args = shq(launcher)
     if path and path ~= "" then args = args .. " " .. shq(path) end
+    local log = tmp_path("reader-agent-launch.log")
     os.execute("setsid " .. args ..
-        " >>/tmp/opencode/reader-agent-launch.log 2>&1 < /dev/null &")
+        " >>" .. shq(log) .. " 2>&1 < /dev/null &")
     return true
 end
 
@@ -178,11 +188,13 @@ elseif cmd == "maximize" then
 elseif cmd == "fullscreen" then
     emit(a:fullscreen())
 elseif cmd == "capture" then
-    emit(a:capture(arg[2] or "/tmp/opencode/reader_agent.png"))
+    emit(a:capture(arg[2] or tmp_path("reader_agent.png")))
 elseif cmd == "snapshot" then
     emit(a:snapshot(arg[2]))
 elseif cmd == "markdown" or cmd == "md" then
     emit(a:markdown(arg[2]))
+elseif cmd == "card" then
+    emit(a:card({ path = arg[2], out = arg[3] }))
 elseif cmd == "vocab-stats" then
     emit(a:vocabStats())
 elseif cmd == "vocab-ns" then
@@ -226,12 +238,24 @@ elseif cmd == "vocab-memo-toggle" then
     emit(a:vocabMemoToggle(arg[2]))
 elseif cmd == "vocab-coverage" then
     emit(a:vocabCoverage({ page = num(2) }))
+elseif cmd == "vocab-cover" then
+    -- reader-agent vocab-cover <词表名> [small|large] [out.png] [theme]
+    --   不给尺寸：出两张（小图 420x580 + 大图 840x1168）到封面缓存目录
+    local sz = arg[3]
+    if sz == "small" or sz == "large" then
+        emit(a:vocabCover(arg[2], { size = sz, out = arg[4], theme = arg[5] }))
+    else
+        emit(a:vocabCover(arg[2], { out = sz, theme = arg[4] }))
+    end
+elseif cmd == "vocab-wordcard" then
+    -- reader-agent vocab-wordcard <单词> [out.png] [theme]
+    emit(a:vocabWordcard(arg[2], { out = arg[3], theme = arg[4] }))
 elseif cmd == "raw" then
     print(a:raw(arg[2] or '{"cmd":"state"}') or "{}")
 elseif cmd == "quit" then
     emit(a:quit())
 else
-    print("usage: reader-agent state|open|text|read|next|prev|goto|toc|bookmark|library|history|settings|scroll|zoom|pan|capture|snapshot|markdown|vocab-stats|vocab-lookup|vocab-search|vocab-coverage|vocab-memo|vocab-memo-add|vocab-memo-remove|vocab-memo-toggle|vocab-memo-export|vocab-memo-stats|vocab-due|vocab-review|vocab-review-stats|vocab-review-log|vocab-ns|quit")
+    print("usage: reader-agent state|open|text|read|next|prev|goto|toc|bookmark|library|history|settings|scroll|zoom|pan|capture|snapshot|markdown|card|vocab-stats|vocab-lookup|vocab-search|vocab-coverage|vocab-memo|vocab-memo-add|vocab-memo-remove|vocab-memo-toggle|vocab-memo-export|vocab-memo-stats|vocab-due|vocab-review|vocab-review-stats|vocab-review-log|vocab-ns|vocab-cover|vocab-wordcard|quit")
     os.exit(2)
 end
 

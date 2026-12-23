@@ -108,6 +108,11 @@ function Agent:markdown(path)
     return decode(self.c:call("app.markdown", args))
 end
 
+-- Markdown / HTML → 长图 PNG（md4c + litehtml + cairo）：{path|text|html, out, width, scale, theme}
+function Agent:card(args)
+    return decode(self.c:call("app.card", encode(args or {})))
+end
+
 function Agent:raw(req) return self.c:raw(req) end
 function Agent:ping() return decode(self.c:ping()) end
 function Agent:actions() return self.c:actions() end
@@ -208,6 +213,19 @@ function Agent:vocabReviewStats() return self:call("vocab.review.stats") end
 
 function Agent:vocabReviewLog(word, limit)
     return self:call("vocab.review.log", { word = word, limit = limit })
+end
+
+-- 词库出图：辞典封面 / 单词卡片（core/vocab_card.lua 两个模板 → PNG）
+function Agent:vocabCover(name, o)
+    o = o or {}
+    return self:call("vocab.cover", { name = name, out = o.out, theme = o.theme,
+        scale = o.scale, size = o.size, force = o.force })
+end
+
+function Agent:vocabWordcard(word, o)
+    o = o or {}
+    return self:call("vocab.wordcard", { word = word, out = o.out, theme = o.theme,
+        scale = o.scale, book = o.book, page = o.page, ns = o.ns })
 end
 
 -- 书库

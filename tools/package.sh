@@ -22,6 +22,14 @@ fi
 if [ -f "$BUILD/libreader_trans.so" ]; then
     cp "$BUILD/libreader_trans.so" "$DIST/lib/"
 fi
+# 卡片出图（md2png）：libreader_card.so + 它自带的 litehtml/gumbo（$ORIGIN 解析，
+# 目标机没有 /opt/litehtml 也能用）
+if [ -f "$BUILD/libreader_card.so" ]; then
+    cp "$BUILD/libreader_card.so" "$DIST/lib/"
+    for so in liblitehtml.so.0 libgumbo.so.0; do
+        [ -f "$BUILD/$so" ] && cp -L "$BUILD/$so" "$DIST/lib/"
+    done
+fi
 cp -r "$ROOT/lua/." "$DIST/lua/"
 cp -r "$ROOT/assets/." "$DIST/assets/"
 # OCR 模型（PP-OCRv4）随包走，安装后无需系统路径；源目录可用 READER_OCR_MODELS 覆盖。

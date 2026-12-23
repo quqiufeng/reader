@@ -150,6 +150,7 @@ end
 
 function M:show()
     local ctx = self.ctx
+    if ctx.home and ctx.home.open then ctx.home:close() end
     ctx.close_others()
     ctx.save_progress()
     ctx.close_book()

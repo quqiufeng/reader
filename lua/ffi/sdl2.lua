@@ -66,6 +66,9 @@ int SDL_RenderReadPixels(SDL_Renderer *r, const SDL_Rect *rect, uint32_t format,
 int SDL_RenderSetClipRect(SDL_Renderer *r, const SDL_Rect *rect);
 int SDL_SetWindowFullscreen(SDL_Window *w, uint32_t flags);
 void SDL_MaximizeWindow(SDL_Window *w);
+void SDL_ShowWindow(SDL_Window *w);
+void SDL_HideWindow(SDL_Window *w);
+void SDL_RaiseWindow(SDL_Window *w);
 void SDL_RestoreWindow(SDL_Window *w);
 void SDL_SetWindowSize(SDL_Window *w, int width, int height);
 void SDL_SetWindowPosition(SDL_Window *w, int x, int y);
@@ -91,6 +94,7 @@ typedef struct SDL_DisplayMode {
 } SDL_DisplayMode;
 int SDL_GetCurrentDisplayMode(int displayIndex, SDL_DisplayMode *mode);
 int SDL_GetDesktopDisplayMode(int displayIndex, SDL_DisplayMode *mode);
+int SDL_GetDisplayUsableBounds(int displayIndex, SDL_Rect *rect);
 int SDL_GetNumDisplayModes(int displayIndex);
 int SDL_GetDisplayMode(int displayIndex, int modeIndex, SDL_DisplayMode *mode);
 ]]
@@ -111,6 +115,7 @@ local M = {}
 M.INIT_VIDEO = 0x20
 M.WINDOWPOS_CENTERED = 0x2FFF0000
 M.WINDOW_SHOWN = 0x4
+M.WINDOW_HIDDEN = 0x8
 M.WINDOW_RESIZABLE = 0x20
 M.WINDOWEVENT = 0x200
 M.WINDOWEVENT_SIZE_CHANGED = 6
@@ -183,6 +188,12 @@ M.SDLK_Y = 121
 M.SDLK_Z = 122
 -- 数字键：复习面板三档反馈、设置面板行选择都按裸数字
 for i = 0, 9 do M["SDLK_" .. i] = 48 + i end
+-- 小写字母别名 + 空格：SDL2 的 keycode 对无 Shift 的字母就是小写 ASCII，
+-- 面板代码写 SDLK_y / SDLK_n / SDLK_SPACE（大写表里没有，比较恒为 false，踩过）
+for c in ("abcdefghijklmnopqrstuvwxyz"):gmatch(".") do
+    M["SDLK_" .. c] = string.byte(c)
+end
+M.SDLK_SPACE = 32
 
 function M.init()
     return lib.SDL_Init(M.INIT_VIDEO) == 0
@@ -196,9 +207,23 @@ function M.quit()
     lib.SDL_Quit()
 end
 
-function M.create_window(title, w, h)
+function M.create_window(title, w, h, flags)
     return lib.SDL_CreateWindow(title, M.WINDOWPOS_CENTERED, M.WINDOWPOS_CENTERED,
-        w, h, M.WINDOW_SHOWN + M.WINDOW_RESIZABLE)
+        w, h, flags or (M.WINDOW_SHOWN + M.WINDOW_RESIZABLE))
+end
+
+-- 先隐藏建窗、画完首帧再显示：SHOWN 建窗时还没 present，窗口区域会先露出桌面
+-- 一大块（「打开时漏了一块，桌面都显示出来，过一会儿才正常」）。
+function M.show_window(win)
+    lib.SDL_ShowWindow(win)
+end
+
+function M.hide_window(win)
+    lib.SDL_HideWindow(win)
+end
+
+function M.raise_window(win)
+    lib.SDL_RaiseWindow(win)
 end
 
 function M.load_bmp(path)
@@ -328,6 +353,14 @@ end
 
 function M.get_desktop_display_mode()
     return mode_of(lib.SDL_GetDesktopDisplayMode)
+end
+
+-- 桌面可用区（不含面板/任务栏）：返回 x, y, w, h；失败回 nil。
+-- 恢复窗口几何时用它夹住位置和尺寸，否则整屏提示条会挡住窗口底部/标题栏跑到屏幕外。
+function M.get_display_usable_bounds()
+    local r = ffi.new("SDL_Rect")
+    if lib.SDL_GetDisplayUsableBounds(0, r) ~= 0 then return nil end
+    return tonumber(r.x), tonumber(r.y), tonumber(r.w), tonumber(r.h)
 end
 
 -- kmsdrm 下建窗前 get_current_display_mode 还是初始化默认值（常见 1080p），

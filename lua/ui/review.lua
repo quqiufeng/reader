@@ -1,14 +1,18 @@
--- 复习面板（R）：把今天该背的词过一遍，三档反馈，直到全部通过。
+-- 复习面板（学习界面）：左边单词卡片图，右边三档反馈（记得 / 不记得 / 模糊）。
 --
 -- 数据在 core.vocab_api 的 session 层（会话状态挂在那边，关面板不丢进度）：
 --   session{}        开一轮，返回当前词 + 进度
 --   session_grade{}  评分（again 的词本轮结束再问一次）→ 下一个词
 --   session_next{}   跳过当前词（不评分）
 --
--- 面板只负责三件事：把词画清楚（词 / 音标 / 释义 / 出处）、把三档按钮
--- 摆出来、把进度说清楚。不查词、不算间隔 —— 那是词库与调度的活。
+-- 左图走 core.vocab_card 的单词卡片模板（词/音标/词性+释义/科目/出处），
+-- 缓存 PNG 落 ~/.local/share/native-reader/cards，解码走 ffi/png.lua；
+-- 模板/解码不可用或词不在词库时，左栏回落成文字排版。
 local ffi = require("ffi")
 local txt = require("ui.txt")
+
+local ok_png, png = pcall(require, "ffi.png")
+if not ok_png then png = nil end
 
 local M = {}
 M.__index = M
@@ -22,16 +26,35 @@ local function api()
     return ok and m or nil
 end
 
+local vcard
+local function card_mod()
+    if vcard ~= nil then return vcard or nil end
+    local ok, m = pcall(require, "core.vocab_card")
+    if not ok then ok, m = pcall(require, "vocab_card") end
+    vcard = ok and m or false
+    return vcard or nil
+end
+
+local hint_done = false
+local function ensure_linear(ctx)
+    if hint_done then return end
+    hint_done = true
+    if ctx.sdl.set_hint then ctx.sdl.set_hint("SDL_RENDER_SCALE_QUALITY", "2") end
+end
+
 -- 三档反馈（人只会分这三种，再细分按钮就没人看）：
---   没记住 → 忘得干净，10 分钟后本轮再来一次，ease 降档
---   还模糊 → 有点印象，当天再考一次（新词）/ 间隔只涨 1.2 倍（老词）
---   已经记住 → 按 SM-2 正常推进（1 → 6 → ×ease）
+--   记得(y)    → 按 SM-2 正常推进（1 → 6 → ×ease）
+--   不记得(n)  → 忘得干净，本轮末尾再来一次，ease 降档
+--   模糊(空格) → 有点印象，当天再考一次（新词）/ 间隔只涨 1.2 倍（老词）
 -- 评分结果直接改这个词的 interval / ease / lapses，也就是记忆曲线上的权重；
 -- 下次取词按 worth() 排序，权重变了队列顺序自然就变。
 local GRADES = {
-    { key = "1", name = "没记住", grade = "again", hint = "10 分钟后再来" },
-    { key = "2", name = "还模糊", grade = "hard", hint = "当天再考一次 / 间隔 ×1.2" },
-    { key = "3", name = "已经记住", grade = "good", hint = "按间隔推进" },
+    { key = "y", badge = "Y", name = "记得", grade = "good", hint = "按间隔推进",
+      bg = { 52, 140, 100 }, fg = { 255, 255, 255 } },
+    { key = "n", badge = "N", name = "不记得", grade = "again", hint = "本轮末尾再来一次",
+      bg = { 204, 84, 69 }, fg = { 255, 255, 255 } },
+    { key = "space", badge = "空格", name = "模糊", grade = "hard", hint = "当天再考一次 / 间隔 ×1.2",
+      bg = { 212, 158, 56 }, fg = { 255, 255, 255 } },
 }
 M.GRADES = GRADES
 
@@ -40,25 +63,57 @@ function M.new(ctx)
         ctx = ctx,
         open = false,
         res = nil,        -- 最近一次 session* 的返回
-        lines = {},       -- 文字纹理 { tex, w, h, gap, color }
-        btns = {},        -- 按钮命中区 { x, y, w, h, i }
+        lines = {},       -- 文字条目 { tex, w, h, x, y, color }
+        btns = {},        -- 按钮命中区 { x, y, w, h, i, label = {tex,w,h}, badge = {tex,w,h} }
+        cards = {},       -- 单词卡纹理缓存 word → { tex, w, h }
+        card_order = {},  -- LRU 顺序
         x = 0, y = 0, w = 0, h = 0,
-        flash = nil,      -- 评分后的短提示（"认识 · 3 天后"）
+        img = nil,        -- 本帧左栏卡片图 { tex, x, y, w, h }（卡片不可用时为 nil）
+        flash = nil,      -- 评分后的短提示（"记得 · 3 天后"）
     }, M)
+end
+
+local function drop_tex(sdl, list)
+    for _, t in ipairs(list) do
+        if t.tex then sdl.destroy_texture(t.tex) end
+    end
+end
+
+function M:drop_cards()
+    local sdl = self.ctx.sdl
+    for _, e in pairs(self.cards) do
+        if e.tex then sdl.destroy_texture(e.tex) end
+    end
+    self.cards, self.card_order = {}, {}
 end
 
 function M:destroy()
     local sdl = self.ctx.sdl
-    for _, t in ipairs(self.lines) do
-        if t.tex then sdl.destroy_texture(t.tex) end
+    drop_tex(sdl, self.lines)
+    if self.back and self.back.label and self.back.label.tex then
+        sdl.destroy_texture(self.back.label.tex)
+    end
+    self.back = nil
+    for _, b in ipairs(self.btns) do
+        if b.label and b.label.tex then sdl.destroy_texture(b.label.tex) end
+        if b.badge and b.badge.tex then sdl.destroy_texture(b.badge.tex) end
     end
     self.lines, self.btns = {}, {}
+    self.img = nil
 end
 
-function M:close()
+function M:close(reason)
+    local from_home = self.from_home
+    self.from_home = nil
     self:destroy()
+    self:drop_cards()
     self.open = false
     self.res, self.flash = nil, nil
+    -- 只有用户主动返回（返回按钮 / Esc / R / 点面板外）才回到词表详情；
+    -- close_panels、跳原文等其它关闭路径不动首页
+    if from_home and reason == "back" and self.ctx.reopen_home_detail then
+        self.ctx.reopen_home_detail()
+    end
     if self.ctx.v then self.ctx.v.dirty = true end
 end
 
@@ -80,26 +135,82 @@ local function wrap(text, maxw, ctx, font)
     return txt.wrap_line(text, maxw, ctx.ttf, font, ctx.utf8_chars)
 end
 
--- 把 res 画成一屏：标题进度 / 词 / 音标 / 释义 / 出处 / 按钮 / 提示
+-- 取当前词的单词卡片纹理：按**显示像素宽度**原尺寸出图（scale = 目标宽 / 420），
+-- 图上像素 1:1 贴到屏幕，字才不糊（先出 420 再放大/缩小都会发虚）。
+function M:card_tex(w, want_w)
+    local word = w and w.word
+    if not word or word == "" then return nil end
+    local key = want_w and (word .. "|" .. want_w) or word
+    local e = self.cards[key]
+    if e then return e.tex, e.w, e.h end
+    local W = card_mod()
+    if not W or not (png and png.to_texture) then return nil end
+    local base = W.card_path(word, "study")
+    local path = base
+    local sc = 1
+    if want_w and want_w > 80 then
+        sc = want_w / 420
+        path = base:gsub("%.png$", ("_%d.png"):format(want_w))
+    end
+    local fh = io.open(path, "rb")
+    if fh then
+        fh:close()
+    else
+        local lookup = nil
+        if w.found then
+            lookup = { word = w.word, phon = w.phon, pos = w.pos, def = w.def,
+                       ns = w.ns, direct = w.direct }
+        end
+        local r = W.wordcard({ word = word, out = path, scale = sc, variant = "study",
+                               lookup = lookup, book = w.book, page = w.page })
+        if not (r and r.ok) then return nil end
+    end
+    ensure_linear(self.ctx)
+    local t, err = png.to_texture(self.ctx.sdl, self.ctx.ren, path)
+    if not t then
+        print("wordcard load failed: " .. tostring(err) .. " " .. tostring(path))
+        return nil
+    end
+    e = { tex = t.tex, w = t.w, h = t.h }
+    self.cards[key] = e
+    local order = self.card_order
+    order[#order + 1] = key
+    while #order > 12 do
+        local old = table.remove(order, 1)
+        local oe = self.cards[old]
+        if oe and old ~= key then
+            if oe.tex then self.ctx.sdl.destroy_texture(oe.tex) end
+            self.cards[old] = nil
+        else
+            order[#order + 1] = old
+            break
+        end
+    end
+    return e.tex, e.w, e.h
+end
+
+-- 把 res 画成一屏：左 = 单词卡片（或文字回落），右 = 三档按钮，顶 = 进度
 function M:build()
     local ctx = self.ctx
     local v, theme = ctx.v, ctx.get_theme()
     local f_body, f_title, f_page = ctx.get_fonts()
     local s = v.ui_scale
-    local pad = px(26, s)
+    local pad = px(56, s)
     local W, H = ctx.get_wh()
-    local cw = math.min(px(720, s), W - px(48, s))
-    local inner = cw - pad * 2
     local r = self.res or {}
     local w = r.word
     local p = r.progress or {}
 
-    local lines = {}
-    local function add(text, font, color, gap)
+    local function add(text, font, color, x, y)
         if not text or text == "" then return end
         local tex, tw, th = v.make_text(text, font, color)
-        if tex and th then lines[#lines + 1] = { tex = tex, w = tw, h = th, gap = gap or 0 } end
+        if tex and th then
+            self.lines[#self.lines + 1] = { tex = tex, w = tw, h = th, x = x, y = y }
+        end
     end
+
+    -- 左上角返回按钮（= Esc 关闭）
+    self.back = nil
 
     -- 标题行：复习 + 进度（第几轮 / 已过 / 还剩）
     local head = "复习"
@@ -109,89 +220,145 @@ function M:build()
         if (p.left or 0) > 0 then bits[#bits + 1] = string.format("剩 %d", p.left) end
         head = head .. "   " .. table.concat(bits, " · ")
     end
-    add(head, f_page, theme.muted, 0)
+    local hx = pad
+    local bh0 = px(40, s)
+    local bw0 = px(104, s)
+    local btex, bwid, bhei = v.make_text("← 返回", f_page, theme.ink)
+    self.back = { x = hx, y = px(22, s), w = bw0, h = bh0, label = { tex = btex, w = bwid, h = bhei } }
+    add(head, f_page, theme.muted, hx + bw0 + px(20, s), px(32, s))
 
     if r.done or not w then
-        add("本轮完成", f_title, theme.ink, px(14, s))
+        -- 本轮完成：居中一张小卡（沿用原来的收尾屏）
+        local cw = math.min(px(720, s), W - px(48, s))
+        local inner = cw - px(26, s) * 2
+        local y = px(140, s)
+        local top = y
+        add("本轮完成", f_title, theme.ink, px(60, s), y)
+        y = y + px(60, s)
         add(string.format("共过 %d 个词 · %d 轮", p.total or 0, p.round or 1),
-            f_body, theme.ink, px(8, s))
-        add("R 再开一轮 · Esc 关闭", f_page, theme.muted, px(10, s))
-        self.lines, self.w = lines, cw
-        local h = pad * 2
-        for _, t in ipairs(lines) do h = h + t.h + t.gap end
-        self.h = h
-        self.x = math.floor((W - cw) / 2)
-        self.y = math.floor((H - h) / 2)
-        self.btns = {}
+            f_body, theme.ink, px(60, s), y)
+        y = y + px(46, s)
+        add("R 再开一轮 · Esc 关闭", f_page, theme.muted, px(60, s), y)
+        self.x, self.y = px(60, s), top
+        self.w, self.h = math.min(px(680, s), W - px(120, s)), y + px(60, s) - top
+        self.btns, self.img = {}, nil
         return
     end
 
-    -- 词本身最大字号；音标次之
-    add(w.word, f_title, theme.ink, px(14, s))
-    if w.phon and w.phon ~= "" then add(w.phon, f_page, theme.muted, px(4, s)) end
+    local top = px(92, s)
+    local ch = H - top - px(72, s)
+    -- 两栏自适应：占满可用宽度，左卡按可用高度尽量放大，右栏按钮跟着窗口尺寸长。
+    -- 左边界就是内容块左边（返回按钮 / 标题同一线），不居中。
+    local cw = W - pad * 2
+    local gapx = math.max(px(48, s), math.min(px(140, s), math.floor(cw * 0.045)))
+    -- 右栏按钮宽度上限：至少给左卡留 52% 的宽度
+    local rw = math.max(px(320, s), math.min(px(620, s), math.floor(cw * 0.26)))
+    local lw = cw - gapx - rw
+    local bx = pad
+    local rx = bx + lw + gapx
 
-    local def = w.def or ""
-    local pos = w.pos or ""
-    -- 释义里若已带词性（"n. 算法"），就别再前缀一次
-    if pos ~= "" and def ~= "" and def:sub(1, #pos + 1):lower() == (pos .. ".") then
-        pos = ""
-    end
-    if pos ~= "" then def = (def ~= "") and (pos .. "  " .. def) or pos end
-    if def ~= "" then
-        local first = true
-        for _, ln in ipairs(wrap(def, inner, ctx, f_body)) do
-            add(ln, f_body, theme.ink, first and px(10, s) or 0)
-            first = false
+    -- 左栏：单词卡片 PNG（按显示尺寸原尺寸出图，1:1 贴图，不缩放）
+    -- 先按「可用高 × 0.78」估一个宽度出图，拿到真实高宽比后按可用高放大/缩小再出一次，
+    -- 这样卡片始终贴着整屏高度、不会缩在角落里。
+    local want_w = math.min(lw, math.floor(ch * 0.78))
+    local tex, iw, ih = self:card_tex(w, want_w)
+    if tex and iw and ih and iw > 0 and ih > 0 then
+        local fit = math.min(lw, math.floor(ch * iw / ih))
+        if fit >= 160 and math.abs(fit - want_w) > 2 then
+            local t2, iw2, ih2 = self:card_tex(w, fit)
+            if t2 and iw2 and ih2 and iw2 > 0 and ih2 > 0 then tex, iw, ih = t2, iw2, ih2 end
         end
-    elseif w.found == false then
-        add("词库里没有这个词", f_body, theme.muted, px(10, s))
+    end
+    if tex and iw and ih and iw > 0 and ih > 0 then
+        local k = math.min(lw / iw, ch / ih, 1.0)
+        local dw, dh = math.floor(iw * k + 0.5), math.floor(ih * k + 0.5)
+        self.img = { tex = tex, x = bx, y = top + math.floor((ch - dh) / 2),
+                     w = dw, h = dh }
+        -- 右栏紧贴卡片右边（卡片比栏窄时不留大空档），按钮宽度吃掉右侧剩余空间
+        -- （上限 760 逻辑像素，太宽按钮就像一条横幅）
+        rx = bx + dw + gapx
+        rw = math.max(px(280, s), math.min(px(760, s), W - pad - rx))
+    else
+        -- 回落：左栏自己排版（词 / 音标 / 释义 / 出处）
+        local lx = bx
+        local inner = lw - px(24, s)
+        local y = top + px(8, s)
+        add(w.word, f_title, theme.ink, lx, y)
+        y = y + px(56, s)
+        if w.phon and w.phon ~= "" then
+            add(w.phon, f_page, theme.muted, lx, y)
+            y = y + px(36, s)
+        end
+        local def = w.def or ""
+        local pos = w.pos or ""
+        if pos ~= "" and def ~= "" and def:sub(1, #pos + 1):lower() == (pos .. ".") then pos = "" end
+        if pos ~= "" then def = (def ~= "") and (pos .. "  " .. def) or pos end
+        if def ~= "" then
+            for _, ln in ipairs(wrap(def, inner, ctx, f_body)) do
+                add(ln, f_body, theme.ink, lx, y)
+                y = y + px(36, s)
+            end
+        elseif w.found == false then
+            add("词库里没有这个词", f_body, theme.muted, lx, y)
+            y = y + px(36, s)
+        end
+        if w.book and w.book ~= "" then
+            local base = w.book:match("([^/\\]+)$") or w.book
+            add(string.format("出自 %s · 第 %d 页", base, w.page or 0),
+                f_page, theme.muted, lx, y)
+        end
     end
 
-    -- 出处：当初在哪儿点的它，能跳回去就跳回去
-    if w.book and w.book ~= "" then
-        local base = w.book:match("([^/\\]+)$") or w.book
-        add(string.format("出自 %s · 第 %d 页", base, w.page or 0),
-            f_page, theme.muted, px(10, s))
-    end
-
-    -- 评分结果的短反馈（上一词）：一眼看到「这一档给了多久」
-    if self.flash then add(self.flash, f_page, theme.muted, px(8, s)) end
-
-    add("1 没记住 · 2 还模糊 · 3 已经记住   |   空格跳过 · G 回到原文 · Esc 关闭",
-        f_page, theme.muted, px(14, s))
-
-    self.lines, self.w = lines, cw
-    local body_h = pad * 2
-    for _, t in ipairs(lines) do body_h = body_h + t.h + t.gap end
-    -- 底部按钮条：一排四个，等宽
-    local btn_h = px(44, s)
-    local bh = body_h + btn_h + px(16, s)
-    self.h = bh
-    self.x = math.floor((W - cw) / 2)
-    self.y = math.floor((H - bh) / 2)
-
+    -- 右栏：三档按钮竖排 + 下方提示，整组垂直居中
     local nbtn = #GRADES
-    local bw = math.floor((cw - pad * 2 - px(12, s) * (nbtn - 1)) / nbtn)
-    local by = self.y + body_h + px(8, s)
+    -- 按钮高度跟着可用高度长：小窗保持 88，2K 桌面上放大到 ~150
+    local bh = math.max(px(88, s), math.min(px(150, s), math.floor(ch * 0.13)))
+    local gap = math.max(px(18, s), math.floor(bh * 0.22))
+    local total = bh * nbtn + gap * (nbtn - 1)
+    local hint_gap = math.max(px(26, s), math.floor(bh * 0.22))
+    local hint_h = (self.flash and px(34, s) or 0) + px(66, s)
+    local group_h = total + hint_gap + hint_h
+    local by0 = top + math.max(0, math.floor((ch - group_h) / 2))
     self.btns = {}
     for i = 1, nbtn do
-        self.btns[i] = {
-            x = self.x + pad + (i - 1) * (bw + px(12, s)),
-            y = by, w = bw, h = btn_h, i = i,
+        local g = GRADES[i]
+        local b = {
+            x = rx, y = by0 + (i - 1) * (bh + gap), w = rw, h = bh, i = i,
         }
+        b.bg, b.fg = g.bg, g.fg
+        local ltex, lw2, lh2 = v.make_text(g.name, f_title, g.fg)
+        b.label = { tex = ltex, w = lw2, h = lh2 }
+        local btex2, bw2, bh2 = v.make_text(g.badge, f_page, { 60, 60, 60 })
+        b.badge = { tex = btex2, w = bw2, h = bh2 }
+        self.btns[i] = b
     end
+
+    -- 按钮下方的反馈 / 快捷键提示
+    local hint_y = by0 + total + hint_gap
+    if self.flash then
+        add(self.flash, f_page, theme.ink, rx, hint_y)
+        hint_y = hint_y + px(32, s)
+    end
+    add("Y 记得 · N 不记得 · 空格 模糊", f_page, theme.muted, rx, hint_y)
+    add("→ 跳过 · G 回到原文 · Esc 返回", f_page, theme.muted, rx, hint_y + px(30, s))
+
+    self.x, self.y = 0, 0
+    self.w, self.h = W, H
 end
 
 -- 开面板 / 开新一轮：已有未完成会话就接着上（关掉再开不用从头背）
-function M:show(restart)
+function M:show(restart, deck, opts)
     local ctx = self.ctx
     local A = api()
     if not A then
         ctx.show_toast("词库未挂载", 2)
         return
     end
-    local ok, res = pcall(A.session, { restart = restart and true or nil })
+    self.deck = deck
+    self.from_home = opts and opts.from_home or nil
+    local ok, res = pcall(A.session, { restart = restart and true or nil, deck = deck })
     if not ok or type(res) ~= "table" or not res.ok then
+        self.from_home = nil
         ctx.show_toast("复习队列读取失败", 2)
         return
     end
@@ -234,14 +401,16 @@ function M:grade(g)
         elseif iv < 2 then when = "明天"
         else when = string.format("%d 天后", math.floor(iv + 0.5)) end
         -- gd.grade 是数字 0..3（resolve_grade 的返回），别拿档名去比
-        -- easy(3) 仍可由 Agent 评分，但面板上只有三档 → 别让下标越界
-        local gname = (GRADES[(tonumber(gd.grade) or 2) + 1] or { name = "简单" }).name
+        local gname = "简单"
+        for _, gg in ipairs(GRADES) do
+            if gg.grade == gd.grade_name then gname = gg.name end
+        end
         self.flash = string.format("%s · %s · %s", gname, when, gd.word or "")
         if gd.leech then self.flash = self.flash .. " · 顽固词" end
     end
     self:build()
     ctx.v.dirty = true
-  end
+end
 
 -- 跳过当前词（不评分，不进 again 队列）
 function M:skip()
@@ -285,11 +454,14 @@ end
 
 function M:key(k)
     local sdl = self.ctx.sdl
-    if k == sdl.SDLK_ESCAPE or k == sdl.SDLK_R then self:close()
-    elseif k == sdl.SDLK_1 then self:grade("again")
-    elseif k == sdl.SDLK_2 then self:grade("hard")
-    elseif k == sdl.SDLK_3 then self:grade("good")
-    elseif k == sdl.SDLK_SPACE then self:skip()
+    if k == sdl.SDLK_ESCAPE or k == sdl.SDLK_R then self:close("back")
+    elseif k == sdl.SDLK_y then self:grade("good")      -- 记得
+    elseif k == sdl.SDLK_n then self:grade("again")     -- 不记得
+    elseif k == sdl.SDLK_SPACE then self:grade("hard")  -- 模糊
+    elseif k == sdl.SDLK_1 then self:grade("good")      -- 数字键别名（旧习惯）
+    elseif k == sdl.SDLK_2 then self:grade("again")
+    elseif k == sdl.SDLK_3 then self:grade("hard")
+    elseif k == sdl.SDLK_RIGHT or k == sdl.SDLK_k then self:skip()
     elseif k == sdl.SDLK_G then self:jump()
     end
 end
@@ -298,7 +470,12 @@ end
 function M:mouse_down(x, y, button)
     if button ~= 1 then return false end
     if not self:inside(x, y) then
-        self:close()
+        self:close("back")
+        return true
+    end
+    local bk = self.back
+    if bk and x >= bk.x and x <= bk.x + bk.w and y >= bk.y and y <= bk.y + bk.h then
+        self:close("back")
         return true
     end
     for _, b in ipairs(self.btns) do
@@ -317,54 +494,94 @@ function M:draw()
     local s = ctx.v.ui_scale
     local W, H = ctx.get_wh()
 
-    -- 模态：整屏铺 paper（和目录/设置面板一致），面板浮在中间
+    -- 整屏铺 paper（和目录/设置面板一致）
     sdl.set_draw_color(ren, theme.paper[1], theme.paper[2], theme.paper[3], 255)
     local bg = ffi.new("SDL_Rect")
     bg.x, bg.y, bg.w, bg.h = 0, 0, W, H
     sdl.render_fill_rect(ren, bg)
 
-    local box = ffi.new("SDL_Rect")
-    box.x, box.y, box.w, box.h = self.x, self.y, self.w, self.h
-    sdl.set_draw_color(ren, theme.card[1], theme.card[2], theme.card[3], 255)
-    sdl.render_fill_rect(ren, box)
-    sdl.set_draw_color(ren, theme.line[1], theme.line[2], theme.line[3], 255)
-    sdl.render_draw_rect(ren, box)
-
-    local pad = px(26, s)
-    local y = self.y + pad
-    for _, t in ipairs(self.lines) do
-        y = y + t.gap
-        local dr = ffi.new("SDL_Rect")
-        dr.x, dr.y, dr.w, dr.h = self.x + pad, y, t.w, t.h
-        sdl.render_copy(ren, t.tex, nil, dr)
-        y = y + t.h
-    end
-
-    -- 四个评分按钮（有命中区就画，位置与 build 一致）
-    for _, b in ipairs(self.btns) do
+    -- 返回按钮
+    local bk = self.back
+    if bk then
         local r = ffi.new("SDL_Rect")
-        r.x, r.y, r.w, r.h = b.x, b.y, b.w, b.h
-        sdl.set_draw_color(ren, theme.sel[1], theme.sel[2], theme.sel[3], 255)
+        r.x, r.y, r.w, r.h = bk.x, bk.y, bk.w, bk.h
+        sdl.set_draw_color(ren, theme.card[1], theme.card[2], theme.card[3], 255)
         sdl.render_fill_rect(ren, r)
         sdl.set_draw_color(ren, theme.line[1], theme.line[2], theme.line[3], 255)
         sdl.render_draw_rect(ren, r)
-        local g = GRADES[b.i]
-        local tex, tw, th = self.ctx.v.make_text(g.key .. "  " .. g.name, ctx.get_fonts(), theme.ink)
-        if tex then
+        if bk.label and bk.label.tex then
             local tr = ffi.new("SDL_Rect")
-            tr.x = b.x + math.floor((b.w - tw) / 2)
-            tr.y = b.y + math.floor((b.h - th) / 2)
-            tr.w, tr.h = tw, th
-            sdl.render_copy(ren, tex, nil, tr)
-            sdl.destroy_texture(tex)
+            tr.x = bk.x + math.floor((bk.w - bk.label.w) / 2)
+            tr.y = bk.y + math.floor((bk.h - bk.label.h) / 2)
+            tr.w, tr.h = bk.label.w, bk.label.h
+            sdl.render_copy(ren, bk.label.tex, nil, tr)
+        end
+    end
+
+    -- 左栏卡片图 + 细边框
+    if self.img then
+        local r = ffi.new("SDL_Rect")
+        r.x, r.y, r.w, r.h = self.img.x, self.img.y, self.img.w, self.img.h
+        sdl.render_copy(ren, self.img.tex, nil, r)
+        sdl.set_draw_color(ren, theme.line[1], theme.line[2], theme.line[3], 255)
+        sdl.render_draw_rect(ren, r)
+    end
+
+    -- 文字条目（绝对定位）
+    for _, t in ipairs(self.lines) do
+        local dr = ffi.new("SDL_Rect")
+        dr.x, dr.y, dr.w, dr.h = t.x, t.y, t.w, t.h
+        sdl.render_copy(ren, t.tex, nil, dr)
+    end
+
+    -- 右栏三档按钮
+    for _, b in ipairs(self.btns) do
+        local r = ffi.new("SDL_Rect")
+        r.x, r.y, r.w, r.h = b.x, b.y, b.w, b.h
+        local bgc = b.bg or theme.sel
+        sdl.set_draw_color(ren, bgc[1], bgc[2], bgc[3], 255)
+        sdl.render_fill_rect(ren, r)
+        if b.bg then
+            -- 自带底色的按钮：边框用同色深一点，避免线色发灰
+            sdl.set_draw_color(ren, bgc[1] * 0.88, bgc[2] * 0.88, bgc[3] * 0.88, 255)
+        else
+            sdl.set_draw_color(ren, theme.line[1], theme.line[2], theme.line[3], 255)
+        end
+        sdl.render_draw_rect(ren, r)
+        if b.label and b.label.tex then
+            local tr = ffi.new("SDL_Rect")
+            tr.x = b.x + px(26, s)
+            tr.y = b.y + math.floor((b.h - b.label.h) / 2)
+            tr.w, tr.h = b.label.w, b.label.h
+            sdl.render_copy(ren, b.label.tex, nil, tr)
+        end
+        if b.badge and b.badge.tex then
+            -- 右侧键位小方框
+            local pad = px(16, s)
+            local bw = math.max(b.badge.w + px(20, s), px(56, s))
+            local bh2 = math.min(b.h - px(24, s), px(40, s))
+            local br = ffi.new("SDL_Rect")
+            br.x = b.x + b.w - bw - pad
+            br.y = b.y + math.floor((b.h - bh2) / 2)
+            br.w, br.h = bw, bh2
+            sdl.set_draw_color(ren, theme.card[1], theme.card[2], theme.card[3], 255)
+            sdl.render_fill_rect(ren, br)
+            sdl.set_draw_color(ren, theme.line[1], theme.line[2], theme.line[3], 255)
+            sdl.render_draw_rect(ren, br)
+            local tr = ffi.new("SDL_Rect")
+            tr.x = br.x + math.floor((br.w - b.badge.w) / 2)
+            tr.y = br.y + math.floor((br.h - b.badge.h) / 2)
+            tr.w, tr.h = b.badge.w, b.badge.h
+            sdl.render_copy(ren, b.badge.tex, nil, tr)
         end
     end
 end
 
--- 主题 / 字号变了：纹理与按钮区都要重做
+-- 主题 / 字号变了：纹理与按钮区都要重做（卡片图按主题无关，保留缓存）
 function M:refresh()
     if not self.open then return end
     self:destroy()
+    self:drop_cards()
     self:build()
     if self.ctx.v then self.ctx.v.dirty = true end
 end

@@ -17,7 +17,7 @@ print(("窗口 id=%d  %dx%d @ %d,%d"):format(w.id, w.w, w.h, w.x, w.y))
 w:activate():center()
 print(("居中后 @ %d,%d"):format(w.x, w.y))
 
-local ok, path = w:capture("/tmp/opencode/native_reader.png")
+local ok, path = w:capture(((os.getenv("TMPDIR") or "/tmp"):gsub("/+$", "")) .. "/native_reader.png")
 print(ok and ("截图: " .. path) or "截图失败")
 
 c:close()

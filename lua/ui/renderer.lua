@@ -8,6 +8,7 @@ local ORDER = {
     { "settings", "settings" },
     { "library", "library" },
     { "review", "review" },
+    { "home", "home" },
 }
 
 function M.kind(state)
