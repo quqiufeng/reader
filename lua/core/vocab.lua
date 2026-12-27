@@ -148,6 +148,7 @@ function M.merger()
     local raw = {}                 -- word -> { [def] = {votes,phon,pos}, _ns }
     local pid_of, npids = {}, 0    -- word -> 临时 id（deck 归属用）
     local nrows, nfiles = 0, 0
+    local nphrase, ndrop = 0, 0
     local decks, deck_bit = {}, {}
 
     local function ns_index(name)
@@ -192,9 +193,17 @@ function M.merger()
     end
 
     -- 加一行。坏行（空词/空释义）返回 false，调用方不必自己判。
+    -- 含空白的条目（短语/句子，如「a bit of」「account for」）不收：词库按
+    -- 「一个词」取（rd_word_at 取词、正文下划线、记忆队列都是单 token），
+    -- 短语条目永远命不中，只会在词数和票数里灌水。967 份里有 38 份整本是
+    -- 词组/句型表，全被这条挡掉。
     function m:add(d, w, phon, def, pos)
         w = norm_word(w)
         if not (w and def and def ~= "") then return false end
+        if w:find("%s") then
+            nphrase = nphrase + 1
+            return false
+        end
         local e = raw[w]
         if not e then e = { _ns = 0 }; raw[w] = e end
         nrows = nrows + 1
@@ -290,13 +299,26 @@ function M.merger()
                 d.ids, d.seen, d.n = nil, nil, nil
             end
         end
+        nfiles = #decks
+        -- 整本都是短语的词表（过滤后 0 词）：从词表清单里去掉，别留一堆空壳。
+        -- 只在带 deck 段（opts.decks）时做——否则上面已经把 d.n 清成 nil 了。
+        if opts.decks then
+            for k = #decks, 1, -1 do
+                local d = decks[k]
+                if (d.n or 0) == 0 then
+                    table.remove(decks, k)
+                    deck_bit[d.name] = nil
+                    ndrop = ndrop + 1
+                end
+            end
+        end
         for _, ns in ipairs(ns_list) do ns.mask = 2 ^ ns.bit end
         raw = nil
-        nfiles = #decks
 
         return {
             list = list, words = words, size = n, rows = nrows, files = nfiles,
             ns = ns_list, _nsbit = ns_bit, decks = decks,
+            phrases = nphrase, dropped = ndrop,
         }
     end
 

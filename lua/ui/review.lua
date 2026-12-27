@@ -48,13 +48,17 @@ end
 --   模糊(空格) → 有点印象，当天再考一次（新词）/ 间隔只涨 1.2 倍（老词）
 -- 评分结果直接改这个词的 interval / ease / lapses，也就是记忆曲线上的权重；
 -- 下次取词按 worth() 排序，权重变了队列顺序自然就变。
+local function mixc(a, b, t)
+    return { a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t }
+end
+
 local GRADES = {
     { key = "y", badge = "Y", name = "记得", grade = "good", hint = "按间隔推进",
-      bg = { 52, 140, 100 }, fg = { 255, 255, 255 } },
+      accent = { 46, 125, 92 } },
     { key = "n", badge = "N", name = "不记得", grade = "again", hint = "本轮末尾再来一次",
-      bg = { 204, 84, 69 }, fg = { 255, 255, 255 } },
+      accent = { 178, 74, 60 } },
     { key = "space", badge = "空格", name = "模糊", grade = "hard", hint = "当天再考一次 / 间隔 ×1.2",
-      bg = { 212, 158, 56 }, fg = { 255, 255, 255 } },
+      accent = { 168, 122, 38 } },
 }
 M.GRADES = GRADES
 
@@ -227,6 +231,15 @@ function M:build()
     self.back = { x = hx, y = px(22, s), w = bw0, h = bh0, label = { tex = btex, w = bwid, h = bhei } }
     add(head, f_page, theme.muted, hx + bw0 + px(20, s), px(32, s))
 
+    -- 进度条：标题下面一条细线，走完了整条变实
+    self.pbar = nil
+    if p.total and p.total > 0 then
+        local frac = math.max(0, math.min(1, (p.pass or 0) / p.total))
+        self.pbar = { x = hx + bw0 + px(20, s), y = px(64, s),
+                      w = math.min(px(300, s), W - pad * 2 - bw0 - px(20, s)),
+                      h = px(5, s), frac = frac }
+    end
+
     if r.done or not w then
         -- 本轮完成：居中一张小卡（沿用原来的收尾屏）
         local cw = math.min(px(720, s), W - px(48, s))
@@ -241,7 +254,7 @@ function M:build()
         add("R 再开一轮 · Esc 关闭", f_page, theme.muted, px(60, s), y)
         self.x, self.y = px(60, s), top
         self.w, self.h = math.min(px(680, s), W - px(120, s)), y + px(60, s) - top
-        self.btns, self.img = {}, nil
+        self.btns, self.img, self.pbar = {}, nil, nil
         return
     end
 
@@ -277,7 +290,7 @@ function M:build()
         -- 右栏紧贴卡片右边（卡片比栏窄时不留大空档），按钮宽度吃掉右侧剩余空间
         -- （上限 760 逻辑像素，太宽按钮就像一条横幅）
         rx = bx + dw + gapx
-        rw = math.max(px(280, s), math.min(px(760, s), W - pad - rx))
+        rw = math.max(px(280, s), math.min(px(460, s), W - pad - rx))
     else
         -- 回落：左栏自己排版（词 / 音标 / 释义 / 出处）
         local lx = bx
@@ -311,24 +324,31 @@ function M:build()
 
     -- 右栏：三档按钮竖排 + 下方提示，整组垂直居中
     local nbtn = #GRADES
-    -- 按钮高度跟着可用高度长：小窗保持 88，2K 桌面上放大到 ~150
-    local bh = math.max(px(88, s), math.min(px(150, s), math.floor(ch * 0.13)))
+    -- 按钮高度跟着可用高度长：小窗保持 84，2K 桌面上放大到 ~128
+    local bh = math.max(px(84, s), math.min(px(128, s), math.floor(ch * 0.12)))
     local gap = math.max(px(18, s), math.floor(bh * 0.22))
     local total = bh * nbtn + gap * (nbtn - 1)
     local hint_gap = math.max(px(26, s), math.floor(bh * 0.22))
     local hint_h = (self.flash and px(34, s) or 0) + px(66, s)
     local group_h = total + hint_gap + hint_h
     local by0 = top + math.max(0, math.floor((ch - group_h) / 2))
+    -- 按钮配色：纸面底（不铺大片纯色），左侧一条强调色竖线 + 同色细边框 + 同色文字
+    local dark_paper = (theme.paper[1] + theme.paper[2] + theme.paper[3]) < 330
     self.btns = {}
     for i = 1, nbtn do
         local g = GRADES[i]
+        local a = g.accent
         local b = {
             x = rx, y = by0 + (i - 1) * (bh + gap), w = rw, h = bh, i = i,
         }
-        b.bg, b.fg = g.bg, g.fg
-        local ltex, lw2, lh2 = v.make_text(g.name, f_title, g.fg)
+        b.accent = a
+        b.bg = mixc(theme.card, a, dark_paper and 0.20 or 0.10)
+        b.border = mixc(theme.line, a, 0.55)
+        b.fg = dark_paper and mixc(a, { 255, 255, 255 }, 0.28) or mixc(a, { 0, 0, 0 }, 0.22)
+        b.badge_fg = theme.muted
+        local ltex, lw2, lh2 = v.make_text(g.name, f_title, b.fg)
         b.label = { tex = ltex, w = lw2, h = lh2 }
-        local btex2, bw2, bh2 = v.make_text(g.badge, f_page, { 60, 60, 60 })
+        local btex2, bw2, bh2 = v.make_text(g.badge, f_page, b.badge_fg)
         b.badge = { tex = btex2, w = bw2, h = bh2 }
         self.btns[i] = b
     end
@@ -518,6 +538,22 @@ function M:draw()
         end
     end
 
+    -- 进度条
+    if self.pbar then
+        local pb = self.pbar
+        local r = ffi.new("SDL_Rect")
+        r.x, r.y, r.w, r.h = pb.x, pb.y, pb.w, pb.h
+        sdl.set_draw_color(ren, theme.line[1], theme.line[2], theme.line[3], 255)
+        sdl.render_fill_rect(ren, r)
+        local fw = math.floor(pb.w * pb.frac + 0.5)
+        if fw > 0 then
+            local c = mixc(theme.line, theme.ink, 0.65)
+            r.w = fw
+            sdl.set_draw_color(ren, c[1], c[2], c[3], 255)
+            sdl.render_fill_rect(ren, r)
+        end
+    end
+
     -- 左栏卡片图 + 细边框
     if self.img then
         local r = ffi.new("SDL_Rect")
@@ -534,23 +570,25 @@ function M:draw()
         sdl.render_copy(ren, t.tex, nil, dr)
     end
 
-    -- 右栏三档按钮
+    -- 右栏三档按钮（纸面底 + 左侧强调色竖线）
     for _, b in ipairs(self.btns) do
         local r = ffi.new("SDL_Rect")
         r.x, r.y, r.w, r.h = b.x, b.y, b.w, b.h
         local bgc = b.bg or theme.sel
         sdl.set_draw_color(ren, bgc[1], bgc[2], bgc[3], 255)
         sdl.render_fill_rect(ren, r)
-        if b.bg then
-            -- 自带底色的按钮：边框用同色深一点，避免线色发灰
-            sdl.set_draw_color(ren, bgc[1] * 0.88, bgc[2] * 0.88, bgc[3] * 0.88, 255)
-        else
-            sdl.set_draw_color(ren, theme.line[1], theme.line[2], theme.line[3], 255)
+        if b.accent then
+            local bar = ffi.new("SDL_Rect")
+            bar.x, bar.y, bar.w, bar.h = b.x, b.y, px(5, s), b.h
+            sdl.set_draw_color(ren, b.accent[1], b.accent[2], b.accent[3], 255)
+            sdl.render_fill_rect(ren, bar)
         end
+        local bd = b.border or theme.line
+        sdl.set_draw_color(ren, bd[1], bd[2], bd[3], 255)
         sdl.render_draw_rect(ren, r)
         if b.label and b.label.tex then
             local tr = ffi.new("SDL_Rect")
-            tr.x = b.x + px(26, s)
+            tr.x = b.x + px(30, s)
             tr.y = b.y + math.floor((b.h - b.label.h) / 2)
             tr.w, tr.h = b.label.w, b.label.h
             sdl.render_copy(ren, b.label.tex, nil, tr)
@@ -559,14 +597,14 @@ function M:draw()
             -- 右侧键位小方框
             local pad = px(16, s)
             local bw = math.max(b.badge.w + px(20, s), px(56, s))
-            local bh2 = math.min(b.h - px(24, s), px(40, s))
+            local bh2 = math.min(b.h - px(24, s), px(38, s))
             local br = ffi.new("SDL_Rect")
             br.x = b.x + b.w - bw - pad
             br.y = b.y + math.floor((b.h - bh2) / 2)
             br.w, br.h = bw, bh2
             sdl.set_draw_color(ren, theme.card[1], theme.card[2], theme.card[3], 255)
             sdl.render_fill_rect(ren, br)
-            sdl.set_draw_color(ren, theme.line[1], theme.line[2], theme.line[3], 255)
+            sdl.set_draw_color(ren, bd[1], bd[2], bd[3], 255)
             sdl.render_draw_rect(ren, br)
             local tr = ffi.new("SDL_Rect")
             tr.x = br.x + math.floor((br.w - b.badge.w) / 2)

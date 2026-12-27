@@ -775,12 +775,28 @@ local function dict_mod()
     return req("dict")
 end
 
+-- 词表目录里「查得到名字，但词库里没有」的份：整本是词组/句型表，词库只留单词
+-- （短语条目在建库时被过滤，0 词的词表也会从 deck 段剔除），所以在目录里也藏起来，
+-- 不然点进去「开始学习」会报 deck not found。
+local function dict_live(D, d, name)
+    if not d or not d.deck_index then return true end     -- 没挂词库就不判
+    return d:deck_index(name) ~= nil
+end
+
 -- vocab.decks { page?, per? } → 分页列出词表，按难度降序（最难在前）
 function M.decks(args)
     args = args or {}
     local D = dict_mod()
     if not D then return { ok = false, error = "dict module unavailable" } end
+    local d = getd()
     local all = D.all()
+    if d then
+        local live = {}
+        for _, it in ipairs(all) do
+            if dict_live(D, d, it.name) then live[#live + 1] = it end
+        end
+        all = live
+    end
     local per = math.floor(tonumber(args.per) or 12)
     if per < 1 then per = 1 elseif per > 200 then per = 200 end
     local total = #all
@@ -834,6 +850,9 @@ function M.deck_detail(args)
     if not name or name == "" then return { ok = false, error = "name required" } end
     local it = D.get(name)
     if not it then return { ok = false, error = "deck not found: " .. tostring(name) } end
+    if not dict_live(D, getd(), it.name) then
+        return { ok = false, error = "deck not found: " .. tostring(name) }
+    end
     local rv = review_mod()
     local now = tonumber(args.now) or (rv and rv.now()) or os.time()
     local prog = deck_progress(name, it.words, now)

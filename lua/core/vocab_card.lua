@@ -101,7 +101,7 @@ function M.card_dir()
     return home .. "/.local/share/native-reader/cards"
 end
 
-local CARD_VER = 1
+local CARD_VER = 3
 
 -- 某个词的单词卡片缓存 PNG 路径（不保证文件已存在）
 -- variant="study" 是学习界面左栏的竖版卡（420x580 逻辑）
@@ -303,7 +303,7 @@ local CARD_W = 760
 -- 学习界面左栏用的竖版卡（3:4 书本比例，同辞典封面 420x580）
 local CARD_STUDY_W = 420
 
--- 学习卡版式：照 lite 的 poem_card（宣纸底 + 双线框 + 四角回纹 + 明月 + 朱印）。
+-- 学习卡版式：宣纸底 + 双细线框（不留四角回纹 / 明月 / 朱印这些纯装饰）。
 -- 只用 absolute / inline-block / linear-gradient / radial-gradient；不用 flex/grid。
 local SEAL_RED = "#c3272b"
 local function card_css_study(ns)
@@ -320,11 +320,6 @@ body{margin:0;background:var(--parchment);color:var(--ink);font-family:"TsangerJ
 .frame{border:1px solid var(--hairline);padding:2px;}
 .frame-in{border:1px solid var(--hairline);padding:24px 26px 16px;position:relative;
   background:linear-gradient(180deg,var(--ivory) 0%%,var(--tint) 100%%);}
-.corner{position:absolute;width:18px;height:18px}
-.c-tl{left:8px;top:8px;border-left:2px solid %s;border-top:2px solid %s}
-.c-tr{right:8px;top:8px;border-right:2px solid %s;border-top:2px solid %s}
-.c-bl{left:8px;bottom:8px;border-left:2px solid %s;border-bottom:2px solid %s}
-.c-br{right:8px;bottom:8px;border-right:2px solid %s;border-bottom:2px solid %s}
 .moon{position:absolute;right:34px;top:14px;width:64px;height:64px;border-radius:32px;
   background:radial-gradient(circle at 50%% 50%%,%s 0%%,%s 70%%,rgba(255,255,255,0) 80%%)}
 .moon-rim{position:absolute;right:34px;top:14px;width:64px;height:64px;border-radius:32px;
@@ -520,25 +515,22 @@ function M.wordcard(args)
             '  </div>',
         }, "\n")
     else
-        -- 占位：固定高度的例句区 + 两条书写线，保证版式稳定
-        eg_html = table.concat({
-            '  <div class="eg">',
-            '    <div class="eg-h">例 句 · EXAMPLE</div>',
-            '    <div class="eg-ph"></div>',
-            '    <div class="eg-ph"></div>',
-            '  </div>',
-        }, "\n")
+        -- 没有例句就不留空块（以前固定占位，卡片下半截空一大片）
+        eg_html = ""
     end
 
     local body
     if study then
-        -- 学习卡：照 lite poem_card 的骨架（宣纸底 + 双线框 + 四角回纹 + 明月 + 朱印）
+        -- 学习卡：宣纸底 + 双细线框 + 四角回纹；不放空占位（明月圆、例句空行、朱印）
+        -- 页脚只留「出处」（哪本书哪一页），不显示词表归属
         local eyebrow = "单 词 卡 · WORD"
+        local study_foot = ""
+        if args.book or args.page then
+            study_foot = '  <div class="foot">出处 · ' .. esc(args.book or "") ..
+                (args.page and (" · P" .. tostring(args.page)) or "") .. '</div>'
+        end
         body = table.concat({
             '<div class="page"><div class="sheet"><div class="frame"><div class="frame-in">',
-            '  <div class="corner c-tl"></div><div class="corner c-tr"></div>',
-            '  <div class="corner c-bl"></div><div class="corner c-br"></div>',
-            '  <div class="moon"></div><div class="moon-rim"></div>',
             '  <div class="eyebrow">', eyebrow, '</div>',
             '  <div class="wc-word">', esc(info.word or word), '</div>',
             info.phon and info.phon ~= "" and
@@ -546,8 +538,7 @@ function M.wordcard(args)
             '  <div class="hr-double"></div>',
             '  <div class="wc-def">', table.concat(def_html, "\n"), '</div>',
             eg_html,
-            '  <div class="sign"><div class="seal"><div class="sr">詞</div></div></div>',
-            '  <div class="foot">', table.concat(foot_bits, " &nbsp;·&nbsp; "), '</div>',
+            study_foot,
             '</div></div></div></div>',
         }, "\n")
     else
